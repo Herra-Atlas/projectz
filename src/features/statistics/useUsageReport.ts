@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { DEFAULT_TIMEFRAME, rangeStart, timeframe, type TimeframeKey } from "./timeframes";
+import { DEFAULT_TIMEFRAME, rangeWindow, timeframe, type TimeframeKey } from "./timeframes";
 import type { UsageReport } from "./types";
 
 /**
@@ -22,15 +22,12 @@ export function useUsageReport(enabled: boolean, refreshKey: number) {
     if (!enabled) return;
     let cancelled = false;
     const current = timeframe(range);
+    const bounds = rangeWindow(current);
     setLoading(true);
     invoke<UsageReport>("database_usage_report", {
       range: current.key,
-      since: rangeStart(current.days),
-      // The same length immediately before `since`, which is what the figure
-      // row compares against. Derived from the same `days`, so the two windows
-      // cannot end up different lengths. "All" has no period before it, so the
-      // report reads the empty string as no comparison rather than as a date.
-      previousSince: current.days === null ? "" : rangeStart(current.days * 2),
+      since: bounds.since,
+      previousSince: bounds.previousSince,
       bucketSql: current.bucket,
     })
       .then((result) => {

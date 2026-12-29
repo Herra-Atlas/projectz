@@ -44,9 +44,40 @@ const PATH_CHAR = /[^\s"'`<>|]/;
  */
 const TRAILING_PUNCTUATION = /[.,;:!?)\]]+$/;
 
+/**
+ * Characters that would put a root match in the middle of a longer token.
+ *
+ * A separator before the match means it sits inside another path
+ * (`C:\other\F:\code\site`), and a word character means it sits inside a name.
+ * Punctuation such as `(`, `=` or `,` is a real boundary, so a path in prose or
+ * after a flag is still shortened.
+ */
+const CONTINUES_TOKEN = /[A-Za-z0-9_\\/.-]/;
+
+/**
+ * A Windows extended-length or device prefix immediately before a root match.
+ *
+ * `\\?\F:\code\site` is one pasted path. Treating the root match alone as the
+ * path left the prefix behind, so the field showed `\\?\web\blackjack` and a
+ * sent message drew the prefix as a separate run. The prefix belongs to the
+ * path token and is shortened along with it.
+ */
+const WINDOWS_PREFIX = /(?:[\\/]{2}[?.])[\\/]$/;
+
 /** The root with any trailing separator removed, or `""` when that leaves nothing. */
 function rootPrefix(root: string): string {
   return root.replace(/[\\/]+$/, "");
+}
+
+/**
+ * Where the path token containing a root match begins, or `null` when the match
+ * starts inside a longer token and must not be rewritten.
+ */
+function pathTokenStart(text: string, rootStart: number): number | null {
+  const prefix = text.slice(0, rootStart).match(WINDOWS_PREFIX);
+  const start = rootStart - (prefix ? prefix[0].length : 0);
+  if (start > 0 && CONTINUES_TOKEN.test(text[start - 1])) return null;
+  return start;
 }
 
 /**
@@ -75,8 +106,10 @@ function findOccurrences(text: string, root: string): Occurrence[] {
 
   const found: Occurrence[] = [];
   for (const match of text.matchAll(rootPattern(prefix))) {
-    const start = match.index;
-    const afterRoot = start + match[0].length;
+    const matchStart = match.index;
+    const start = pathTokenStart(text, matchStart);
+    if (start === null) continue;
+    const afterRoot = matchStart + match[0].length;
 
     // The root has to be followed by a separator or by nothing. `…\paskaa\testing`
     // spells the root up to `test` and then carries on, and trimming from there

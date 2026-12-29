@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openFile } from "@tauri-apps/plugin-dialog";
-import { ArrowLeft, AudioLines, Bell, BookMarked, Bot, Brain, ChevronDown, ChevronRight, CircleDot, Cpu, Disc3, Download, GripVertical, Info, Keyboard, Mic, MoveRight, Palette, Pencil, Plug, Plus, Scissors, Search, Server, Settings2, SlidersHorizontal, Smartphone, Sparkles, Trash2, Volume2, X, Zap } from "lucide-react";
+import { ArrowLeft, AudioLines, Bell, BookMarked, Bot, Boxes, Brain, ChevronDown, ChevronRight, CircleDot, Cpu, Disc3, Download, Globe, GripVertical, Info, KeyRound, Keyboard, Mic, MoveRight, Palette, Pencil, Plug, Plus, Scissors, Search, Server, Settings2, Shield, SlidersHorizontal, Smartphone, Sparkles, Trash2, Volume2, Wrench, X, Zap } from "lucide-react";
 import { resolveTheme, type Appearance } from "../features/appearance/appearance";
 import AccentPicker from "./appearance/AccentPicker";
 import ThemePicker from "./appearance/ThemePicker";
@@ -11,6 +11,7 @@ import ProviderIcon from "./ProviderIcon";
 import { LocalModelCapabilityMarks } from "./modelBadges/LocalModelBadges";
 import { ModelModalityToggle } from "./modelBadges/ModelModalityToggle";
 import EnginesSettingsPage from "./EnginesSettingsPage";
+import { StrataSettingsPage } from "./settings/strata/StrataSettingsPage";
 import { engineLabel } from "./EnginePicker";
 import RuntimeSettingsPage, { type LocalRuntimeSettings } from "./RuntimeSettingsPage";
 import EnginePicker from "./EnginePicker";
@@ -45,9 +46,16 @@ import { pageName } from "./settings/settingsPages";
 import type { SettingsPage, SpeechStage } from "./settings/settingsPages";
 import { useTaste } from "../features/taste/useTaste";
 import { useMessaging } from "../features/communications/useMessaging";
+import { ApiSettingsPage } from "./api/ApiSettingsPage";
+import { CustomEndpointPage } from "./communications/CustomEndpointPage";
+import { TorSettingsPage } from "./settings/tor/TorSettingsPage";
+import { useApi } from "../features/api/useApi";
+import { useEndpoint } from "../features/api/useEndpoint";
+import { useTor } from "../features/network/useTor";
 import { ANCHOR_ATTRIBUTE, FlashHighlight, SettingsPageTitle, SettingsSearchScope, SettingsSection, SETTINGS_HIGHLIGHT_EVENT } from "./SettingsSection";
 import { SettingRow, Toggle } from "./SettingsSection";
 import MainPage from "./settings/model/MainPage";
+import ToolLimitsPage from "./settings/model/ToolLimitsPage";
 import SubagentsPage from "./settings/model/SubagentsPage";
 import AuxiliaryPage from "./settings/model/AuxiliaryPage";
 import ContextPage from "./settings/model/ContextPage";
@@ -55,7 +63,7 @@ import type { Preferences } from "../features/models/usePreferences";
 import type { Endpoint, LocalModel } from "../features/models/types";
 import type { InstalledEngine } from "../features/models/useInstalledEngines";
 import { useClaimNotificationHost } from "../features/notifications/notificationHost";
-import type { Notify } from "../features/notifications/types";
+import type { Notify, NotifyAction } from "../features/notifications/types";
 import {
   loadManyCapabilities,
   type ModelCapabilities,
@@ -102,7 +110,17 @@ type SettingsModalProps = { open: boolean; onClose: () => void; onEndpointsChang
    * The Taste page calls this from Run now only. The scheduler never does: a
    * background run must not pull a panel over the chat.
    */
-  onTasteRun?: () => void };
+  onTasteRun?: () => void;
+  /**
+   * The centred loader card, and the way to end it.
+   *
+   * The custom endpoint's certificate order takes longer than the press that
+   * started it, so its page raises a keyed loader here and clears it when the
+   * status settles. Passed rather than imported so there is still one notification
+   * stack in the app.
+   */
+  onNotifyAction: NotifyAction;
+  onClearNotification: (key: string) => void };
 // The page union lives in `settings/settingsPages.ts` so the search index can name a page
 // without importing this modal. Re-exported here for the components that already imported it.
 export type { SettingsPage } from "./settings/settingsPages";
@@ -134,7 +152,7 @@ const DRAG_THRESHOLD = 4;
  */
 const HIGHLIGHT_MS = 2000;
 
-export default function SettingsModal({ open, request, onClose, onEndpointsChanged, preferences, onPreferencesChange, appearance, onAppearanceChange, notify, onOpenSkill, onTasteRun }: SettingsModalProps) {
+export default function SettingsModal({ open, request, onClose, onEndpointsChanged, preferences, onPreferencesChange, appearance, onAppearanceChange, notify, onOpenSkill, onTasteRun, onNotifyAction, onClearNotification }: SettingsModalProps) {
   // This dialog is the app's only `showModal()` window, and the browser paints
   // that in the top layer -- above any z-index on the page. Claiming the host
   // while it is open is what puts the notification stack on top of it rather
@@ -299,6 +317,12 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
   // Messaging follows the same rule: the dialog outlives the page, so the read
   // starts when the dialog opens rather than on the click that selects the page.
   const messagingStore = useMessaging(open);
+  // The API and its custom endpoint follow the same rule. Their records are read
+  // while the dialog is open rather than on the click that selects the page, so the
+  // switch is drawn on the first frame rather than after a round trip.
+  const apiStore = useApi(open);
+  const endpointStore = useEndpoint(open);
+  const torStore = useTor(open);
   /**
    * The row a search result landed on, highlighted for a moment.
    *
@@ -420,6 +444,10 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
       if (engine.installed) byEngine.set(engine.id, []);
     }
     for (const model of localModels) {
+      // Strata's rows are local models for the pickers, but this page groups by
+      // llama.cpp engine and offers drag-to-repin between them -- neither of
+      // which a Strata row has. It has its own page.
+      if (model.runtime === "strata") continue;
       // `""` rather than a null key: React needs a string, and the empty id is
       // what "no engine" already means everywhere else on this page.
       const key = model.engine_id ?? "";
@@ -924,8 +952,13 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
   // one showing -- including the drill-down pages (a model, a voice, a
   // download) that belong to one of their children.
   const providersGroupActive =
-    page.view === "providers" || page.view === "local" || page.view === "engines" || page.view === "model" ||
+    page.view === "providers" || page.view === "api" ||
+    page.view === "local" || page.view === "engines" || page.view === "model" || page.view === "strata" ||
     (page.view === "download" && page.kind === "llama");
+  // Configuration plumbing, not an everyday setting: its own group under
+  // Application so the Custom endpoint page does not sit among the provider
+  // list it is not part of.
+  const advancedGroupActive = page.view === "customEndpoint" || page.view === "tor";
   const voiceGroupActive =
     page.view === "stt" || page.view === "tts" || page.view === "voiceEnroll" || page.view === "audio" || page.view === "sttModel" || page.view === "ttsVoice" || page.view === "audioModels" || page.view === "audioModel" ||
     (page.view === "download" && (page.kind === "stt" || page.kind === "tts" || page.kind === "wake" || page.kind === "audio"));
@@ -934,7 +967,7 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
   // what keeps a reader on the Context page from wondering which heading
   // produced it.
   const modelGroupActive =
-    page.view === "mainModel" || page.view === "subagents" || page.view === "auxiliary" || page.view === "context";
+    page.view === "mainModel" || page.view === "toolLimits" || page.view === "subagents" || page.view === "auxiliary" || page.view === "context";
   const communicationsGroupActive =
     page.view === "communicationsTelegram" ||
     page.view === "communicationsSettings" ||
@@ -980,6 +1013,10 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
           <nav key={open ? "open" : "closed"} aria-label="Settings sections" className="flex shrink-0 gap-1 overflow-x-auto bg-[var(--rail)] px-2.5 py-2 sm:min-h-0 sm:flex-col sm:gap-0.5 sm:overflow-y-auto sm:border-r sm:border-[var(--line)] sm:py-3 sm:w-[clamp(176px,18vw,236px)]">
             <p className="hidden px-2.5 pb-1.5 pt-1 text-[11px] font-medium text-[var(--quiet)] sm:block">Application</p>
             <button type="button" data-settings-nav="general" aria-label="General" onClick={() => setPage({ view: "general" })} className={`flex min-h-9 items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] ${page.view === "general" ? "text-[var(--accent)]" : "text-[var(--muted)] hover:bg-[var(--raised)] hover:text-[var(--text)]"}`}><SlidersHorizontal size={16} />General</button>
+            <SettingsNavGroup label="Advanced" icon={<Wrench size={16} />} anyActive={advancedGroupActive}>
+              <button type="button" data-settings-nav="customEndpoint" aria-label="Custom endpoint" onClick={() => setPage({ view: "customEndpoint" })} className={navButtonClass(page.view === "customEndpoint", true)}><Globe size={14} />Custom endpoint</button>
+              <button type="button" data-settings-nav="tor" aria-label="Tor" onClick={() => setPage({ view: "tor" })} className={navButtonClass(page.view === "tor", true)}><Shield size={14} />Tor</button>
+            </SettingsNavGroup>
             <button type="button" data-settings-nav="appearance" aria-label="Appearance" onClick={() => setPage({ view: "appearance" })} className={`flex min-h-9 items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] ${page.view === "appearance" ? "text-[var(--accent)]" : "text-[var(--muted)] hover:bg-[var(--raised)] hover:text-[var(--text)]"}`}><Palette size={16} />Appearance</button>
             {/* One page, because the sound and the switch it belongs to are one
                 decision: a switch on one page and its tone on another is a pair
@@ -1013,8 +1050,16 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
                 machinery, which is why the old Local tab strip is gone. */}
             <SettingsNavGroup label="Providers" icon={<Server size={16} />} anyActive={providersGroupActive}>
               <button type="button" data-settings-nav="providers" aria-label="Providers" onClick={() => setPage({ view: "providers" })} className={navButtonClass(page.view === "providers", true)}><Server size={14} />Providers</button>
-              <button type="button" data-settings-nav="local" aria-label="Local models" onClick={() => setPage({ view: "local" })} className={navButtonClass(page.view === "local" || page.view === "model", true)}><Cpu size={14} />Local</button>
               <button type="button" data-settings-nav="engines" aria-label="Engines" onClick={() => setPage({ view: "engines" })} className={navButtonClass(page.view === "engines", true)}><Zap size={14} />Engines</button>
+              <button type="button" data-settings-nav="local" aria-label="llama.cpp" onClick={() => setPage({ view: "local" })} className={navButtonClass(page.view === "local" || page.view === "model", true)}><Cpu size={14} />llama.cpp</button>
+              {/* Next to llama.cpp because it answers the same question -- which
+                  local engine serves a model -- and owns a page because its
+                  flags, models and updater are its own. */}
+              <button type="button" data-settings-nav="strata" aria-label="Strata" onClick={() => setPage({ view: "strata" })} className={navButtonClass(page.view === "strata", true)}><Boxes size={14} />Strata</button>
+              {/* The inbound key. It sits beside Providers because both answer
+                  where models come from, but it points the other way: a key a
+                  *program* uses to reach this app. */}
+              <button type="button" data-settings-nav="api" aria-label="API" onClick={() => setPage({ view: "api" })} className={navButtonClass(page.view === "api", true)}><KeyRound size={14} />API</button>
             </SettingsNavGroup>
             <SettingsNavGroup label="Voice" icon={<AudioLines size={16} />} anyActive={voiceGroupActive}>
               <button type="button" data-settings-nav="stt" aria-label="Speech to text" onClick={() => setPage({ view: "stt" })} className={navButtonClass(page.view === "stt" || page.view === "sttModel", true)}><Mic size={14} />Speech to text</button>
@@ -1066,7 +1111,7 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
               {/* No `key`: a search result on the page already open must not remount the
                   scope, or the dim it is about to set is thrown away with the old node. */}
               <SettingsSearchScope>
-              {page.view === "communicationsTelegram" ? <TelegramSettingsPage notify={notify} store={messagingStore} /> : page.view === "communicationsSettings" ? <CommunicationSettingsPage notify={notify} store={messagingStore} /> : page.view === "communicationsSecurity" ? <CommunicationSecurityPage notify={notify} store={messagingStore} /> : page.view === "taste" ? <TasteSettingsPage notify={notify} store={tasteStore} onTasteRun={onTasteRun} groups={providerModelGroups} localModels={localModels} /> : page.view === "providers" ? <>
+              {page.view === "api" ? <ApiSettingsPage notify={notify} store={apiStore} /> : page.view === "customEndpoint" ? <CustomEndpointPage notify={notify} onNotifyAction={onNotifyAction} onClearNotification={onClearNotification} store={endpointStore} /> : page.view === "tor" ? <TorSettingsPage notify={notify} store={torStore} /> : page.view === "communicationsTelegram" ? <TelegramSettingsPage notify={notify} store={messagingStore} /> : page.view === "communicationsSettings" ? <CommunicationSettingsPage notify={notify} store={messagingStore} /> : page.view === "communicationsSecurity" ? <CommunicationSecurityPage notify={notify} store={messagingStore} /> : page.view === "taste" ? <TasteSettingsPage notify={notify} store={tasteStore} onTasteRun={onTasteRun} groups={providerModelGroups} localModels={localModels} /> : page.view === "providers" ? <>
                 <SettingsPageTitle>
                   <h2 className="text-[17px] font-semibold tracking-tight"><FlashHighlight anchor="providers.list" />Providers</h2>
                   <button type="button" {...{ [ANCHOR_ATTRIBUTE]: "providers.add" }} onClick={openAdd} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--panel)] px-3 text-[13px] font-medium text-[var(--text)] transition-colors hover:border-[var(--line-strong)] hover:bg-[var(--raised)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"><FlashHighlight anchor="providers.add" /><Plus size={15} />Add provider</button>
@@ -1129,7 +1174,7 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
                     </article>;
                   })}
                 </div>}
-              </> : page.view === "engines" ? <EnginesSettingsPage onChanged={() => { onEndpointsChanged(); void refreshEngines(); void refreshLocalModels(); }} notify={notify} /> : page.view === "local" ? <>
+              </> : page.view === "strata" ? <StrataSettingsPage notify={notify} onChanged={() => { void refreshLocalModels(); onEndpointsChanged(); }} /> : page.view === "engines" ? <EnginesSettingsPage onChanged={() => { onEndpointsChanged(); void refreshEngines(); void refreshLocalModels(); }} notify={notify} /> : page.view === "local" ? <>
                 <SettingsPageTitle>
                   <h2 className="text-[17px] font-semibold tracking-tight"><FlashHighlight anchor="local.list" />Local models</h2>
                   <LocalAddMenu anchor="local.add" onDownload={() => setPage({ view: "download", kind: "llama" })} onAdd={() => void addLocalModel()} />
@@ -1325,6 +1370,8 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
                 kind={page.kind}
                 group={page.group}
                 notify={notify}
+                notifyAction={onNotifyAction}
+                clearNotification={onClearNotification}
                 onModelInstalled={() => void refreshLocalModels()}
               />
               : page.view === "ttsVoice" ? <TtsVoiceSettingsPage voice={page.voice} notify={notify} />
@@ -1418,11 +1465,18 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
                   <SettingRow
                     anchor="general.metrics"
                     label="Show token metrics"
-                    description="Display prompt, completion, and generation figures under each reply."
+                    description="Display context, completion, and generation figures under each reply."
                     control={<Toggle label="Show token metrics" checked={generalSettings.showMetrics} onChange={(showMetrics) => updateGeneralSettings({ ...generalSettings, showMetrics })} />}
                   />
                 </SettingsSection>
               </> : page.view === "mainModel" ? <MainPage
+                preferences={preferences}
+                onChange={(next) => { setFormError(""); onPreferencesChange(next); }}
+                groups={providerModelGroups}
+                localModels={localModels}
+                onOpenToolLimits={() => setPage({ view: "toolLimits" })}
+              />
+              : page.view === "toolLimits" ? <ToolLimitsPage
                 preferences={preferences}
                 onChange={(next) => { setFormError(""); onPreferencesChange(next); }}
                 groups={providerModelGroups}

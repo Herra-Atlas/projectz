@@ -159,6 +159,7 @@ async fn execute(
             messages: vec![ChatMessage {
                 role: "user".to_string(),
                 content: job.prompt.clone(),
+                ..Default::default()
             }],
             // A job starts a conversation rather than continuing one, so there is
             // no stored record to preserve.

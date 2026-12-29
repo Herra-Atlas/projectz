@@ -225,7 +225,7 @@ pub fn steps_from(events: &[Stamped]) -> Vec<Value> {
             }
             "tool_call" => {
                 let metrics = event.metrics.clone().unwrap_or(Value::Null);
-                steps.push(json!({
+                let mut step = json!({
                     "kind": "tool",
                     "tool": event.text.clone().unwrap_or_default(),
                     "label": metrics["label"].clone(),
@@ -233,7 +233,23 @@ pub fn steps_from(events: &[Stamped]) -> Vec<Value> {
                     "outcome": "",
                     "failed": false,
                     "running": true,
-                }));
+                });
+                // Same fields the chat page keeps: the call's identity and raw
+                // arguments for replay, and the round it belonged to so a later
+                // turn rebuilds the same interleaved tools protocol.
+                copy(&metrics, &mut step, "id");
+                if let Some(arguments) = metrics.get("call_arguments") {
+                    if !arguments.is_null() {
+                        step["arguments"] = arguments.clone();
+                    }
+                }
+                copy(&metrics, &mut step, "round");
+                if let Some(content) = metrics.get("assistant_content") {
+                    if !content.is_null() {
+                        step["assistantContent"] = content.clone();
+                    }
+                }
+                steps.push(step);
             }
             "tool_result" => {
                 let metrics = event.metrics.clone().unwrap_or(Value::Null);
@@ -264,6 +280,18 @@ pub fn steps_from(events: &[Stamped]) -> Vec<Value> {
                         if metrics["created"] == Value::Bool(true) {
                             step["created"] = Value::Bool(true);
                         }
+                        copy(&metrics, step, "id");
+                        copy(&metrics, step, "round");
+                        if let Some(arguments) = metrics.get("call_arguments") {
+                            if !arguments.is_null() {
+                                step["arguments"] = arguments.clone();
+                            }
+                        }
+                        if let Some(content) = metrics.get("assistant_content") {
+                            if !content.is_null() {
+                                step["assistantContent"] = content.clone();
+                            }
+                        }
                     }
                     // A result with no open row is still shown, for the same
                     // reason the live panel shows it: a call the user cannot see
@@ -284,6 +312,18 @@ pub fn steps_from(events: &[Stamped]) -> Vec<Value> {
                         // model's whole text for the next turn's record.
                         copy(&metrics, &mut step, "output");
                         copy(&metrics, &mut step, "context");
+                        copy(&metrics, &mut step, "id");
+                        copy(&metrics, &mut step, "round");
+                        if let Some(arguments) = metrics.get("call_arguments") {
+                            if !arguments.is_null() {
+                                step["arguments"] = arguments.clone();
+                            }
+                        }
+                        if let Some(content) = metrics.get("assistant_content") {
+                            if !content.is_null() {
+                                step["assistantContent"] = content.clone();
+                            }
+                        }
                         steps.push(step);
                     }
                 }

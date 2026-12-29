@@ -22,6 +22,21 @@ export type ToolStep = {
   tool: string;
   /** What it was pointed at: a path, a query, a command line. */
   detail: string;
+  /** The call's own id, so a later turn can replay it unchanged. */
+  id?: string;
+  /** The arguments exactly as the model sent them, for the same reason. */
+  arguments?: string;
+  /**
+   * Which tool round of the reply this call came from, starting at zero.
+   *
+   * Stored so the next request can rebuild the reply as the interleaved
+   * call/result rounds the live loop actually sent. Merging every round into one
+   * call turn changed the prompt bytes after the first tool call and made the
+   * provider re-prefill the rest of the conversation on every new turn.
+   */
+  round?: number;
+  /** The assistant's prose in the same round as this call, if any. */
+  assistantContent?: string;
   /** "Read file", "Find files". Human wording, produced by the backend. */
   label: string;
   /** What came of it, or why it failed. */
@@ -61,9 +76,9 @@ export type ToolStep = {
    * The result as the model actually read it, kept for the next request.
    *
    * Never drawn. `output` is a short copy for the panel; this is the whole text
-   * for the record that rides on the reply — see `ai/recap.rs` — and it exists
-   * because a reply that loses what its tools returned cannot explain its own
-   * work one turn later. Absent when `output` already is the whole result.
+   * replayed as the `tool` turn on the next request — see `ai/history.rs` — and it
+   * exists because a reply that loses what its tools returned cannot explain its
+   * own work one turn later. Absent when `output` already is the whole result.
    */
   context?: string;
   /**
@@ -213,9 +228,34 @@ export type NoteStep = {
   running: boolean;
 };
 
+/**
+ * A file sent with one user turn.
+ *
+ * `data_base64` is present while the turn is still in hand (a fresh send);
+ * a stored turn reads metadata only and fetches the payload with
+ * `read_message_attachment` when it is drawn or replayed to the model.
+ */
+export type MessageAttachment = {
+  /** Stable id the stored payload is keyed under. */
+  id?: string;
+  name: string;
+  mime_type: string;
+  data_base64?: string;
+};
+
 export type ChatMessage = {
   role: "user" | "assistant" | "system" | "tool";
   content: string;
+  /** Files sent with this turn, drawn in the bubble and replayed every turn. */
+  attachments?: MessageAttachment[];
+  /**
+   * Native tool protocol, when a request has been expanded from a stored reply.
+   *
+   * `tool_calls` belongs on an assistant turn that asked for tools; `tool_call_id`
+   * on the `tool` turn that answers one. Absent on ordinary turns.
+   */
+  tool_calls?: unknown;
+  tool_call_id?: string;
   /**
    * Kept in the conversation but not drawn.
    *
@@ -225,6 +265,13 @@ export type ChatMessage = {
    * still persisted and still sent, so a reopened conversation keeps it in context.
    */
   hidden?: boolean;
+  /**
+   * Still in the transcript, no longer in the request.
+   *
+   * Compaction keeps older turns so the user can read them, draws them dimmed, and
+   * leaves them out of every later send. The content is never deleted.
+   */
+  forgotten?: boolean;
   reasoning?: string;
   /** The thoughts and tool calls behind this reply, in the order they happened. */
   activity?: ActivityStep[];
@@ -357,6 +404,21 @@ export type ChatSessionHeader = {
    */
   renamedByUser?: boolean;
   dotColor?: string;
+  /**
+   * Whether this conversation is kept out of the taste learner.
+   *
+   * The learner reads the user's own turns and sends them to a model to extract
+   * facts about them -- which is a cloud request when the taste model is one. A
+   * conversation where the user pastes credentials or talks about something
+   * private should never be part of that, and this is the per-conversation opt
+   * out. `undefined` reads as included, so every conversation stored before this
+   * existed behaves as it always has.
+   *
+   * Enforced in the backend's pending query, not here: the sidebar only draws the
+   * state and asks for the change, so the flag cannot be bypassed by another
+   * caller building a corpus.
+   */
+  excludeTaste?: boolean;
   /**
    * Chat or Agent, for this conversation.
    *

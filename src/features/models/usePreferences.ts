@@ -35,6 +35,14 @@ export const DEFAULT_PREFERENCES = {
   compactTarget: 0.2,
   compactProtect: 20,
   compactTimeout: 120,
+  /** Characters of a tool result handed to the model by default. */
+  toolOutputChars: 28_000,
+  /** Characters in one `read_file` window. */
+  readFileChars: 26_000,
+  /** Characters a deliberate whole-file read may return. */
+  readFileFullChars: 300_000,
+  /** Characters of terminal output handed to the model. */
+  terminalChars: 28_000,
 } as const;
 
 export type Preferences = {
@@ -116,6 +124,19 @@ export type Preferences = {
   compactProtect: number;
   /** Seconds a summarising model gets before the pass falls back to elision. */
   compactTimeout: number;
+  /**
+   * How much of a tool result the model is handed, in characters.
+   *
+   * The general cap; a file read and a terminal command have their own below,
+   * because re-reading a file is cheap and re-running a build is not.
+   */
+  toolOutputChars: number;
+  /** Characters in one `read_file` window. */
+  readFileChars: number;
+  /** Characters a deliberate whole-file read may return. */
+  readFileFullChars: number;
+  /** Characters of terminal output handed to the model. */
+  terminalChars: number;
 };
 
 /** Applies defaults and sane bounds to one stored record. Clamping happens
@@ -147,6 +168,10 @@ function withDefaults(saved: Partial<Preferences> | null | undefined): Preferenc
     compactTarget: number(saved?.compactTarget, DEFAULT_PREFERENCES.compactTarget, 0, 1),
     compactProtect: number(saved?.compactProtect, DEFAULT_PREFERENCES.compactProtect, 0, 1000),
     compactTimeout: number(saved?.compactTimeout, DEFAULT_PREFERENCES.compactTimeout, 5, 3600),
+    toolOutputChars: number(saved?.toolOutputChars, DEFAULT_PREFERENCES.toolOutputChars, 1_000, 10_000_000),
+    readFileChars: number(saved?.readFileChars, DEFAULT_PREFERENCES.readFileChars, 1_000, 10_000_000),
+    readFileFullChars: number(saved?.readFileFullChars, DEFAULT_PREFERENCES.readFileFullChars, 1_000, 10_000_000),
+    terminalChars: number(saved?.terminalChars, DEFAULT_PREFERENCES.terminalChars, 1_000, 10_000_000),
   };
 }
 

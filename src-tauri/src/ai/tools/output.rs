@@ -9,14 +9,109 @@
 //!   a failing test and a compiler diagnostic all appear at the end, so a
 //!   head-only cap spends the entire budget on the part that was already fine.
 
+use std::sync::{OnceLock, RwLock};
+
 use serde_json::Value;
 
 /// Largest tool result passed to the model, in characters.
 ///
 /// Roughly 7k tokens. Large enough for a real source file or a useful error
 /// dump, small enough that several tools in one round do not crowd out the
-/// conversation.
+/// conversation. This is the default; the live value comes from Settings →
+/// Model → Main model → Tool limits.
 pub const MAX_TOOL_OUTPUT: usize = 28_000;
+
+/// The caps a tool call is measured against, from the user's settings.
+///
+/// One record rather than four constants: the limits travel together, and a
+/// tool that reads one while a second caller reads another is how the panel and
+/// the model would end up disagreeing about what was actually sent.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolLimits {
+    /// Any tool's result when it has no more specific cap.
+    pub output: usize,
+    /// One `read_file` window.
+    pub read_file: usize,
+    /// A deliberate `read_file` with `full: true`.
+    pub read_file_full: usize,
+    /// A terminal command's combined output.
+    pub terminal: usize,
+}
+
+impl Default for ToolLimits {
+    fn default() -> Self {
+        Self {
+            output: MAX_TOOL_OUTPUT,
+            read_file: 26_000,
+            read_file_full: 300_000,
+            terminal: MAX_TOOL_OUTPUT,
+        }
+    }
+}
+
+impl ToolLimits {
+    /// Reads the stored `app.preferences` record.
+    ///
+    /// Missing or malformed values read as the defaults: a record written before
+    /// this existed must not lower a limit to zero, which would make every tool
+    /// return nothing. Values are clamped to the same bounds the settings page
+    /// uses.
+    pub fn parse(stored: Option<&Value>) -> Self {
+        let default = Self::default();
+        let number = |key: &str, fallback: usize| -> usize {
+            stored
+                .and_then(|value| value.get(key))
+                .and_then(Value::as_f64)
+                .filter(|value| value.is_finite())
+                .map(|value| value.clamp(1_000.0, 10_000_000.0) as usize)
+                .unwrap_or(fallback)
+        };
+        Self {
+            output: number("toolOutputChars", default.output),
+            read_file: number("readFileChars", default.read_file),
+            read_file_full: number("readFileFullChars", default.read_file_full),
+            terminal: number("terminalChars", default.terminal),
+        }
+    }
+}
+
+/// The live limits, set by the runtime at the start of a run.
+///
+/// A process-wide value rather than a parameter on every tool: the limits are
+/// installation-wide settings, every run in this process shares them, and a tool
+/// executor is a plain `fn` that already carries a `ToolContext` for the things
+/// that differ per call. `RwLock` because a tool reads it on every call and the
+/// runtime writes it once per run.
+static LIMITS: OnceLock<RwLock<ToolLimits>> = OnceLock::new();
+
+fn limits_store() -> &'static RwLock<ToolLimits> {
+    LIMITS.get_or_init(|| RwLock::new(ToolLimits::default()))
+}
+
+/// Publishes the settings a run should use. Called once per run.
+pub fn set_limits(limits: ToolLimits) {
+    if let Ok(mut current) = limits_store().write() {
+        *current = limits;
+    }
+}
+
+/// The limits in force.
+pub fn limits() -> ToolLimits {
+    limits_store()
+        .read()
+        .map(|limits| *limits)
+        .unwrap_or_default()
+}
+
+/// The cap for one tool's result.
+pub fn cap_for(tool: &str) -> usize {
+    let limits = limits();
+    match tool {
+        "read_file" => limits.read_file,
+        "run_terminal" | "terminal_output" => limits.terminal,
+        _ => limits.output,
+    }
+}
 
 /// Whether this call asked for a result the shared cap must not cut.
 ///
@@ -40,8 +135,20 @@ const TAIL_RATIO: f64 = 0.4;
 ///
 /// See [`truncate_within`] for the behaviour; this is the model-facing budget,
 /// named separately because the two callers mean different things by their caps.
+/// Kept for the tests, which state the behaviour of the shared cap without a
+/// tool name. Live calls use [`truncate_for`].
+#[allow(dead_code)]
 pub fn truncate(text: String) -> String {
-    truncate_within(&text, MAX_TOOL_OUTPUT)
+    truncate_within(&text, limits().output)
+}
+
+/// Shortens one tool's result to its own cap.
+///
+/// A file read and a terminal command are capped separately because they cost
+/// different amounts to redo: re-reading a file is cheap, re-running a build is
+/// not, so a user who lowers one should not lower the other.
+pub fn truncate_for(tool: &str, text: String) -> String {
+    truncate_within(&text, cap_for(tool))
 }
 
 /// Shortens text to `limit`, keeping head and tail.

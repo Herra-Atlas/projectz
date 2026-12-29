@@ -478,6 +478,7 @@ async fn run_agent(task: AgentTask) {
     let messages = vec![ChatMessage {
         role: "user".to_string(),
         content: prompt::instruction(kind, &label, &prompt),
+        ..Default::default()
     }];
 
     // Written before the run rather than after it. The transcript used to be saved

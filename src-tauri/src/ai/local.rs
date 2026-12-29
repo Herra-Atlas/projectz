@@ -1,7 +1,6 @@
 use std::{
     collections::VecDeque,
     fs,
-    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Mutex,
@@ -17,7 +16,9 @@ pub mod engines;
 pub mod import;
 pub mod memory;
 pub mod parser;
+pub mod process;
 mod settings;
+pub mod strata;
 
 // `LocalRuntimeSettings` is re-exported because callers name the type.
 // `KvQuant` is reached through `local_kv_quantisations`, which is the only path
@@ -95,6 +96,18 @@ pub struct LocalModel {
     /// of wanting a voice changes that.
     #[serde(default)]
     pub speaks: Option<bool>,
+    /// Which local runtime serves this row.
+    ///
+    /// Rows persisted by earlier builds are GGUF files and have no such field,
+    /// so the default is `llama` -- the only runtime that existed when they were
+    /// written. Strata rows are synthesised on read and never stored here, which
+    /// is why this is a label rather than a second library.
+    #[serde(default = "default_runtime")]
+    pub runtime: String,
+}
+
+fn default_runtime() -> String {
+    "llama".to_string()
 }
 
 fn default_present() -> bool {
@@ -383,6 +396,7 @@ impl LocalModelManager {
             sees_images: None,
             hears_audio: None,
             speaks: None,
+            runtime: default_runtime(),
         };
         // The stored rows, not `list()`: a duplicate is a path comparison, and
         // `list()` inspects every registered model -- a `stat` and up to two
@@ -586,7 +600,7 @@ impl LocalModelManager {
                  Choose another engine for it in Settings > Local, or reinstall the engine."
             ));
         }
-        if !port_is_available(SERVER_PORT) {
+        if !process::port_is_available(SERVER_PORT) {
             return Err(format!("Local model port {SERVER_PORT} is already in use"));
         }
         let runtime_dir = runtime_dir.clone();
@@ -741,30 +755,30 @@ fn spawn_log_reader<R>(
     R: std::io::Read + Send + 'static,
 {
     thread::spawn(move || {
-        for line in BufReader::new(reader).lines() {
-            match line {
-                Ok(text) => {
-                    let entry = format!("[{stream}] {text}");
-                    if let Ok(mut process) = manager.process.lock() {
-                        process.logs.push_back(entry.clone());
-                        while process.logs.len() > MAX_SERVER_LOG_LINES {
-                            process.logs.pop_front();
-                        }
+        // The line loop is shared with the Strata manager: both servers stream
+        // plain text, and a second copy of this reader would be a second place
+        // for the ring-buffer cap and the error wording to drift.
+        process::read_lines(reader, |line| match line {
+            Ok(text) => {
+                let entry = format!("[{stream}] {text}");
+                if let Ok(mut process) = manager.process.lock() {
+                    process.logs.push_back(entry.clone());
+                    while process.logs.len() > MAX_SERVER_LOG_LINES {
+                        process.logs.pop_front();
                     }
-                    let _ = app.emit(
-                        "local-model-log",
-                        serde_json::json!({"modelId": model_id, "line": entry}),
-                    );
                 }
-                Err(error) => {
-                    let _ = app.emit(
-                        "local-model-log",
-                        serde_json::json!({"modelId": model_id, "line": format!("[{stream}] Log read failed: {error}")}),
-                    );
-                    break;
-                }
+                let _ = app.emit(
+                    "local-model-log",
+                    serde_json::json!({"modelId": model_id, "line": entry, "backend": "llama"}),
+                );
             }
-        }
+            Err(error) => {
+                let _ = app.emit(
+                    "local-model-log",
+                    serde_json::json!({"modelId": model_id, "line": format!("[{stream}] Log read failed: {error}"), "backend": "llama"}),
+                );
+            }
+        });
     });
 }
 
@@ -787,10 +801,6 @@ fn now_unix_seconds() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or(0)
-}
-
-fn port_is_available(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 async fn wait_for_server(

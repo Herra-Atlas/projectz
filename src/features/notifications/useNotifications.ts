@@ -4,6 +4,9 @@ import type { Notification, Notify, NotifyAction } from "./types";
 /** How long a success or error row stays before it removes itself. */
 const EXPIRY_MS = 3000;
 
+/** Info rows carry something to act on later (an update), so they linger. */
+const INFO_EXPIRY_MS = 8000;
+
 /** How often expiry is re-checked. */
 const SWEEP_MS = 250;
 
@@ -31,7 +34,7 @@ export function useNotifications() {
       tone,
       message,
       anchor: "corner",
-      expiresAt: tone === "loading" ? null : Date.now() + EXPIRY_MS,
+      expiresAt: tone === "loading" ? null : Date.now() + (tone === "info" ? INFO_EXPIRY_MS : EXPIRY_MS),
       progress: progress ?? null,
     };
     setNotifications((current) => [

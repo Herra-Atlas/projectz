@@ -62,6 +62,15 @@ export type LocalModel = {
   sees_images?: boolean | null;
   hears_audio?: boolean | null;
   speaks?: boolean | null;
+  /**
+   * Which local runtime owns this row: `"llama"` for a GGUF file registered
+   * here, `"strata"` for a folder or file listed on the Strata page.
+   *
+   * Absent from rows written before Strata existed, which were all llama.cpp
+   * models -- so the frontend treats a missing value the same way the backend
+   * does.
+   */
+  runtime?: "llama" | "strata" | null;
 };
 
 /**

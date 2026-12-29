@@ -68,10 +68,12 @@ npm run tauri build   # installer
 - **Tools live in Rust.** Every file, search, terminal and web call runs natively — no IPC round trip per tool call.
 - **Two permission gates.** One asks *may this run do this without asking*, the other *may it do this at all* — enforced again against installation-wide switches.
 - **SQLite for state.** Conversations, jobs, taste, usage and per-conversation tool caches survive restarts.
+- **An OpenAI-compatible API.** A bearer key a program uses to reach *this* installation's models — chat completions, streaming, caller-supplied tools forwarded back unrun. Each key is a scope: its own model list, and its own grant to start a local model.
+- **A custom endpoint.** The name this installation answers to, with a Let's Encrypt certificate obtained and renewed in-process (TLS-ALPN-01, so port 80 stays closed). The API uses it today; the website will.
 - **Tauri 2 + React 19 + TypeScript + Tailwind.** Native window, tray and tray menu; charts and previews read the app's design tokens.
 
 <div align="center">
 
-<sub>Version 0.7.4 · Windows</sub>
+<sub>Version 0.8.0 · Windows</sub>
 
 </div>

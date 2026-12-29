@@ -43,6 +43,7 @@ pub use access::AccessSet;
 pub use approval::{Approval, ApprovalGate, ApprovalRequest, QuestionRequest};
 pub use cache::ToolCache;
 pub use policy::{Decision, PermissionMode};
+pub use output::{set_limits, ToolLimits};
 pub use registry::{blocking, DynamicTool, Effect, Sink, ToolContext, ToolRegistry, ToolSpec};
 pub use run::{RunHandle, SubAgentNotice};
 pub use ui::ToolSummary;

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Legend, Line, LineChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { formatTokens } from "../../features/chat/sessionStats";
 import { modelLabel, type ModelNames } from "../../features/statistics/modelLabels";
-import { formatBucket, type AxisGranularity } from "../../features/statistics/timeframes";
+import { formatBucket, monthKeys, type Timeframe } from "../../features/statistics/timeframes";
 import type { ModelBucket } from "../../features/statistics/types";
 
 /** One colour per model, taken from the `--series-*` tokens in `App.css` so the
@@ -88,7 +88,7 @@ function ModelTooltip({ active, label, payload, labels, models }: TooltipProps &
 
 type ModelTokenChartProps = {
   timeline: ModelBucket[];
-  axis: AxisGranularity;
+  timeframe: Timeframe;
   /** Endpoint and local-model names, so the legend prints a name rather than a
       stored id — a local model's id is a UUID. */
   names: ModelNames;
@@ -107,7 +107,7 @@ type ModelTokenChartProps = {
  * interpolated, so a model quiet in a bucket reads as zero instead of the line
  * jumping across the gap.
  */
-export default function ModelTokenChart({ timeline, axis, names }: ModelTokenChartProps) {
+export default function ModelTokenChart({ timeline, timeframe, names }: ModelTokenChartProps) {
   const models = rankModels(timeline);
   // The series are keyed by id, but a legend entry has to be a name. Resolved
   // from the rows themselves, so the chart needs no registry of its own and a
@@ -118,10 +118,13 @@ export default function ModelTokenChart({ timeline, axis, names }: ModelTokenCha
   }
 
   // One row per bucket, with a column per model. Recharts stacks an area chart by
-  // column order, so the data is reshaped rather than passed as-is.
-  const buckets = [...new Set(timeline.map((row) => row.bucket))].sort();
+  // column order, so the data is reshaped rather than passed as-is. The year view
+  // lays out all twelve months so quiet months read as zero rather than vanishing.
+  const buckets = timeframe.months !== null
+    ? monthKeys(timeframe.months)
+    : [...new Set(timeline.map((row) => row.bucket))].sort();
   const data = buckets.map((bucket) => {
-    const point: Record<string, number | string> = { bucket, label: formatBucket(bucket, axis) };
+    const point: Record<string, number | string> = { bucket, label: formatBucket(bucket, timeframe.axis) };
     for (const model of models) {
       point[model] = 0;
       // The line plots one total per model, but the tooltip can afford the

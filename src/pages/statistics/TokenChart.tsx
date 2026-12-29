@@ -1,6 +1,6 @@
 import { Area, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { formatTokens } from "../../features/chat/sessionStats";
-import { fillTimeline, formatBucket, type AxisGranularity } from "../../features/statistics/timeframes";
+import { fillTimeline, formatBucket, type Timeframe } from "../../features/statistics/timeframes";
 import type { TokenBucket } from "../../features/statistics/types";
 
 /** Series colours are CSS variables, not literals, so the chart follows the
@@ -14,8 +14,7 @@ type Point = { bucket: string; prompt: number; completion: number; requests: num
 
 type TokenChartProps = {
   timeline: TokenBucket[];
-  axis: AxisGranularity;
-  days: number | null;
+  timeframe: Timeframe;
 };
 
 /**
@@ -31,13 +30,13 @@ type TokenChartProps = {
  * container resizes, so dragging the window made a finished chart re-draw itself
  * from the left, which read as the page taking seconds to catch up.
  */
-export default function TokenChart({ timeline, axis, days }: TokenChartProps) {
-  const data: Point[] = fillTimeline(timeline, axis, days).map((entry) => ({
+export default function TokenChart({ timeline, timeframe }: TokenChartProps) {
+  const data: Point[] = fillTimeline(timeline, timeframe).map((entry) => ({
     bucket: entry.bucket,
     prompt: entry.prompt_tokens,
     completion: entry.completion_tokens,
     requests: entry.requests,
-    label: formatBucket(entry.bucket, axis),
+    label: formatBucket(entry.bucket, timeframe.axis),
   }));
 
   const totals = data.reduce((sum, point) => sum + point.prompt + point.completion, 0);

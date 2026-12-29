@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { computeSessionStats, formatTimestamp } from "../../../features/chat/sessionStats";
 import type { ChatSession } from "../../../features/chat/types";
+import { useModelRegistry } from "../../../features/models/useModelRegistry";
+import type { ModelNames } from "../../../features/statistics/modelLabels";
 import TabStrip, { type SessionOverviewTab as SessionOverviewTabName } from "../../session-overview/TabStrip";
 import OverviewTab from "../../session-overview/tabs/OverviewTab";
 import StatisticsTab from "../../session-overview/tabs/StatisticsTab";
@@ -40,6 +42,18 @@ export default function SessionOverviewTab({ sessionId, loadSession }: SessionOv
   // re-renders on unrelated App updates, and a 500-message transcript was being
   // re-walked each time to draw the same figures.
   const stats = useMemo(() => (session ? computeSessionStats(session) : null), [session]);
+
+  // Local model ids are UUIDs (or Strata's `strata:<uuid>`) that mean nothing in
+  // a record; the registry and its saved name history are what turn them back
+  // into the name the user chose. Same source the statistics page uses, so a
+  // conversation named one way there is not named another way here.
+  const { endpoints, localModels, localNameHistory } = useModelRegistry(0);
+  const names: ModelNames = useMemo(() => {
+    const local = new Map(Object.entries(localNameHistory));
+    for (const model of localModels) local.set(model.id, model.name);
+    const providers = new Map(endpoints.map((endpoint) => [endpoint.id, endpoint.name]));
+    return { providers, local };
+  }, [endpoints, localModels, localNameHistory]);
 
   // The loader closes over the chat hook's transcript cache, so its identity
   // changes as transcripts arrive. Read through a ref so a cache update does
@@ -108,9 +122,9 @@ export default function SessionOverviewTab({ sessionId, loadSession }: SessionOv
         data-find-label="overview"
         className="min-h-0 flex-1 overflow-y-auto"
       >
-        {tab === "Overview" && <OverviewTab stats={stats} />}
+        {tab === "Overview" && <OverviewTab stats={stats} names={names} />}
         {tab === "Statistics" && <StatisticsTab stats={stats} />}
-        {tab === "Advanced" && <AdvancedTab session={session} stats={stats} />}
+        {tab === "Advanced" && <AdvancedTab session={session} stats={stats} names={names} />}
       </div>
     </div>
   );

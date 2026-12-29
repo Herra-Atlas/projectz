@@ -27,6 +27,9 @@ export type ModelNames = {
  * and by the runs adopted from a job or a channel. It names no model. */
 const LOCAL_ALIAS = "projectz-local";
 
+/** What a provider row says once its endpoint has been deleted. */
+export const DELETED_PROVIDER = "Deleted provider";
+
 /**
  * Whether a reply came from the local runtime.
  *
@@ -52,19 +55,41 @@ export const isLocalUsage = (usage: ModelIdentity, names: ModelNames) =>
  * remote id drops its routing prefix, exactly as the chat picker does.
  */
 export function modelLabel(usage: ModelIdentity, names: ModelNames): string {
-  if (isLocalUsage(usage, names)) return names.local.get(usage.model_id) ?? "Local model";
+  if (isLocalUsage(usage, names)) {
+    return names.local.get(usage.model_id) ?? (usage.model_id === LOCAL_ALIAS ? "Local model" : "Deleted local model");
+  }
   return displayModelName(usage.model_id);
+}
+
+/**
+ * The model as a reader should see it when only its id is known.
+ *
+ * A conversation's aggregated overview keeps model ids without the provider
+ * pairing each message carried, so the local registry and its stored name
+ * history are the only way to turn a local id (a UUID, or Strata's
+ * `strata:<uuid>`) back into the name the user chose. A remote id drops its
+ * routing prefix exactly as the chat picker does. Unknown ids fall back to the
+ * id itself rather than to a generic label that would hide what was recorded.
+ */
+export function modelLabelFromId(modelId: string, names: ModelNames): string {
+  if (modelId === LOCAL_ALIAS) return "Local model";
+  return names.local.get(modelId) ?? displayModelName(modelId);
+}
+
+/** The provider's own name, falling back to a readable label after deletion. */
+export function providerName(providerId: string, names: ModelNames): string {
+  return names.providers.get(providerId) ?? DELETED_PROVIDER;
 }
 
 /**
  * The provider's name for the row's subline, or null when the row is local.
  *
- * An endpoint that no longer exists falls back to its stored id: the name lived
- * in Settings, and a removed provider cannot report it. `modelGroups` applies
- * the same rule to its view labels, so the subline and the tab that filters it
- * cannot name the same provider two ways.
+ * An endpoint that no longer exists falls back to a readable label rather than
+ * its stored id: the name lived in Settings, and a removed provider cannot
+ * report it. `modelGroups` applies the same rule to its view labels, so the
+ * subline and the tab that filters it cannot name the same provider two ways.
  */
 export function providerLabel(usage: ModelIdentity, names: ModelNames): string | null {
   if (isLocalUsage(usage, names)) return null;
-  return names.providers.get(usage.provider_id) ?? usage.provider_id;
+  return providerName(usage.provider_id, names);
 }

@@ -564,7 +564,7 @@ fn orphaned_catalog_entry(id: &str) -> CatalogEngine {
     }
 }
 
-fn installed_engine_ids(app: &AppHandle) -> Result<Vec<String>, String> {
+pub fn installed_engine_ids(app: &AppHandle) -> Result<Vec<String>, String> {
     let directory = data_dir(app)?;
     let mut installed = Vec::new();
     if let Ok(entries) = fs::read_dir(directory) {

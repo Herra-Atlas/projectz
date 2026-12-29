@@ -87,12 +87,13 @@ fn spec_for(
     let model_id = string_field(record, "modelId");
 
     // What the model reads: the turns it already had, then the new one. A stored
-    // assistant turn's `activity` is not sent -- the recap the runtime builds is
-    // what tells the model what it did.
+    // assistant turn's tools replay as real call and result turns, not as text
+    // appended to the reply.
     let mut messages = wire_messages(stored);
     messages.push(ChatMessage {
         role: "user".to_string(),
         content: text.to_string(),
+        ..Default::default()
     });
     // What is written back: the records as stored (activity, hidden turns and
     // all), then the same user turn. `run_prompt` appends the reply.
@@ -140,28 +141,13 @@ fn spec_for(
     }
 }
 
-/// The stored turns as the request view: role and text, nothing else.
+/// The stored turns as the request view.
 ///
-/// An assistant turn carries its record of what it did, built from the steps the
-/// transcript stored -- the same derivation a channel uses, so a follow-up reads the
-/// same history a continuing chat would. Without it a resumed agent begins by
-/// re-reading files it already read.
+/// Every stored message is passed through the one expander: a reply's tools
+/// become a real call turn plus its result turns, so a resumed agent sees what it
+/// did rather than a written summary of it.
 fn wire_messages(stored: &[Value]) -> Vec<ChatMessage> {
-    stored
-        .iter()
-        .filter_map(|message| {
-            let role = message.get("role")?.as_str()?;
-            let content = message.get("content")?.as_str()?;
-            let content = match message.get("activity") {
-                Some(activity) => crate::ai::recap::append(content, activity),
-                None => content.to_string(),
-            };
-            Some(ChatMessage {
-                role: role.to_string(),
-                content,
-            })
-        })
-        .collect()
+    crate::ai::history::expand(stored)
 }
 
 fn string_field(value: &Value, key: &str) -> Option<String> {

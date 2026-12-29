@@ -141,6 +141,31 @@ pub async fn audio_engines_install(app: AppHandle, id: String) -> Result<(), Str
     audiocpp::install(&app, &id).await
 }
 
+/// Replaces the installed audio.cpp engine with the newest catalog release.
+///
+/// Unlike llama.cpp, audio.cpp is a single engine rather than a set a model can
+/// pick from, so an update is a replacement: the server is stopped and every
+/// installed engine directory removed before the newest one is unpacked. Without
+/// that, two versions would sit side by side and `installed_dir` could keep
+/// starting the old one at random.
+#[tauri::command]
+pub async fn audio_engine_update(app: AppHandle) -> Result<(), String> {
+    let installed = audiocpp::installed_version();
+    let latest = audiocpp::list(false)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "No audio.cpp release is listed.".to_string())?;
+    if installed.as_deref() == Some(latest.version.as_str()) {
+        return Ok(());
+    }
+    crate::audio::audiocpp::stop_all(&app).await;
+    for id in audiocpp::installed_ids() {
+        let _ = audiocpp::uninstall(&id);
+    }
+    audiocpp::install(&app, &latest.id).await
+}
+
 /// Installs one of the pinned first-party engines, or the eSpeak component.
 #[tauri::command]
 pub async fn audio_builtin_install(app: AppHandle, id: String) -> Result<(), String> {

@@ -71,6 +71,12 @@ fn build_from(
             // than serving a model the server would fail to load.
             continue;
         };
+        // A hinted model has a task (so its page lists it) but no family the
+        // engine can resolve; including it would make the server reject the whole
+        // config for one file. It stays downloadable and visible, not runnable.
+        if model.family == "unknown" {
+            continue;
+        }
         let mut id = model.slug();
         if id.is_empty() {
             id = "model".to_string();
@@ -295,12 +301,22 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_but_unnamed_family_is_still_left_out() {
+        // A hinted model has a task so a page lists it, but no family the engine
+        // can resolve -- one such entry would make the server reject the whole
+        // config, so it must never reach this file.
+        let models = vec![model("libra-tts", "unknown", Task::Tts)];
+        let config = build_from(&models, &|_| None, &|_| None, 43126);
+        assert_eq!(config["models"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
     fn stored_load_options_ride_on_the_entry() {
         // The spec is read from the engine's install here and would be None
         // without one, so the loader only sees what the stored record names --
         // which is the point: a stored option the spec does not name never
         // reaches the server config.
-        let models = vec![model("Kokoro-82M", "unknown", Task::Tts)];
+        let models = vec![model("Kokoro-82M", "kokoro_tts", Task::Tts)];
         let config = build_from(
             &models,
             &|_| Some(serde_json::json!({ "Any": "value" })),

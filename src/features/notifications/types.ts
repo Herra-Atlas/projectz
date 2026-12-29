@@ -8,7 +8,7 @@
  * `confirm` is a question, not a report: it carries `actions` and waits for one
  * of them, so it never expires on its own.
  */
-export type NotificationTone = "loading" | "success" | "error" | "confirm";
+export type NotificationTone = "loading" | "success" | "error" | "info" | "confirm";
 
 /**
  * Where a row is drawn.

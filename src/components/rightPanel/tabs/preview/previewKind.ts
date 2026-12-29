@@ -4,16 +4,16 @@
  * `null` means source-only: no Preview button. A new format is one variant here
  * plus its renderer file and one line in `previewKindFor` -- nothing else moves.
  */
-export type PreviewKind = "markdown" | "html" | "svg" | "image" | "pdf" | "docx" | "xlsx";
+export type PreviewKind = "markdown" | "html" | "svg" | "image" | "pdf" | "docx" | "xlsx" | "model";
 
 /**
  * Kinds with no source to edit, where the preview *is* the view.
  *
- * A `.docx` is a zip and a `.png` is pixels, so there is no text to put in the
- * editor. Two things follow, and both matter: the header offers no Source toggle
- * for these -- a toggle with one side empty is a lie -- and the editor's autosave
- * must not run, because it would read the file as UTF-8 and report a decode error
- * where a picture should be.
+ * A `.docx` is a zip, a `.png` is pixels and an `.stl` is a triangle buffer, so
+ * there is no text to put in the editor. Two things follow, and both matter: the
+ * header offers no Source toggle for these -- a toggle with one side empty is a
+ * lie -- and the editor's autosave must not run, because it would read the file
+ * as UTF-8 and report a decode error where a picture should be.
  *
  * `svg` is deliberately **not** one of these. It is a picture to a browser and
  * XML text to everyone else, so it keeps both views: the source is the default,
@@ -21,7 +21,7 @@ export type PreviewKind = "markdown" | "html" | "svg" | "image" | "pdf" | "docx"
  * toggle draws it.
  */
 export function isRenderedOnly(kind: PreviewKind): boolean {
-  return kind === "image" || kind === "pdf" || kind === "docx" || kind === "xlsx";
+  return kind === "image" || kind === "pdf" || kind === "docx" || kind === "xlsx" || kind === "model";
 }
 
 /**
@@ -33,6 +33,16 @@ export function isRenderedOnly(kind: PreviewKind): boolean {
  * is JPEG under another name.
  */
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "ico", "avif"];
+
+/**
+ * Model formats the WebGL preview parses.
+ *
+ * Both are single files: `.stl` is raw geometry and `.glb` is a glTF binary that
+ * carries its buffers and textures inside the same byte stream. `.gltf` is left
+ * out on purpose -- it is JSON that points at sibling `.bin` and image files,
+ * which the panel's one-file bytes read cannot assemble.
+ */
+const MODEL_EXTENSIONS = ["stl", "glb"];
 
 /**
  * Names the preview a path gets, from its extension alone.
@@ -53,5 +63,6 @@ export function previewKindFor(path: string): PreviewKind | null {
   if (extension === "pdf") return "pdf";
   if (extension === "docx") return "docx";
   if (extension === "xlsx") return "xlsx";
+  if (MODEL_EXTENSIONS.includes(extension)) return "model";
   return null;
 }

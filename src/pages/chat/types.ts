@@ -33,6 +33,13 @@ export type AiEvent = {
     tool?: string;
     command?: string;
     arguments?: Record<string, unknown>;
+    /** The call's own id and raw argument text, carried on a step event so the
+        next turn can replay the call as the protocol it was. */
+    id?: string;
+    call_arguments?: string;
+    /** Tool round within the reply and any prose the assistant wrote in it. */
+    round?: number;
+    assistant_content?: string;
     prompt_tokens?: number;
     /** The conversation when this reply's first request was sent. Recorded once,
         so a tool round cannot inflate it. */
@@ -88,6 +95,8 @@ export type AiEvent = {
     options?: string[];
     /** The agent's checklist, carried on a `todo` event. */
     items?: { text: string; status: string }[];
+    /** How many newest turns a compaction pass left untouched. */
+    keep_recent?: number;
     /**
      * The sub-agent lifecycle fields, carried on a `subagent` event.
      *

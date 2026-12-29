@@ -4,12 +4,13 @@ import { listen } from "@tauri-apps/api/event";
 import { LoaderCircle, Search } from "lucide-react";
 
 import { SettingsPageTitle } from "../../SettingsSection";
-import type { Notify } from "../../../features/notifications/types";
+import type { Notify, NotifyAction } from "../../../features/notifications/types";
 import { useDownloadSearch } from "../../../features/downloads/useDownloadSearch";
 import { useDownloads } from "../../../features/downloads/useDownloads";
 import {
   downloadKey,
   jobKey,
+  type DownloadFile,
   type DownloadKind,
   type InstalledFile,
 } from "../../../features/downloads/types";
@@ -18,6 +19,12 @@ import { DownloadRow } from "./DownloadRow";
 
 /** Rows drawn before the first scroll, and added by each one after. */
 const PAGE = 50;
+
+/** The group label the backend gives a package it could not classify. */
+const UNKNOWN_GROUP = "unknown family";
+
+/** The key of the one confirmation an unverified download raises. */
+const CONFIRM_KEY = "download-unverified";
 
 /**
  * The order the engine's own tasks read in.
@@ -40,6 +47,27 @@ const TITLES: Record<DownloadKind, string> = {
   audio: "Download an audio model",
   wake: "Download a wake word model",
 };
+
+/** What each kind is called when the page was opened without a section. */
+const FALLBACK_CATEGORY: Record<DownloadKind, string> = {
+  llama: "model",
+  tts: "speech",
+  stt: "recognition",
+  audio: "audio",
+  wake: "wake word",
+};
+
+/**
+ * The task a confirmed unknown download should be filed under, from the section
+ * the page was opened on. `null` means no hint -- the file keeps no section.
+ */
+function hintTask(group: string | undefined, kind: DownloadKind): string | null {
+  if (kind !== "audio") return null;
+  if (group === "speech") return "tts";
+  if (group === "recognition") return "asr";
+  if (group === "wake word") return "wake";
+  return null;
+}
 
 const PLACEHOLDERS: Record<DownloadKind, string> = {
   llama: "Search GGUF models — llama, qwen, mistral…",
@@ -79,12 +107,18 @@ export function DownloadPage({
   kind,
   group,
   notify,
+  notifyAction,
+  clearNotification,
   onModelInstalled,
 }: {
   kind: DownloadKind;
   /** The section to open on, when the page that sent the user here named one. */
   group?: string;
   notify: Notify;
+  /** Raises the confirm card; the same stack the rest of the app uses. */
+  notifyAction: NotifyAction;
+  /** Drops a keyed confirmation once it is answered or cancelled. */
+  clearNotification: (key: string) => void;
   /** Called after a GGUF has been registered, so the list behind this page updates. */
   onModelInstalled: () => void;
 }) {
@@ -102,7 +136,10 @@ export function DownloadPage({
   const sections = useMemo<DownloadSection[]>(() => {
     const counts = new Map<string, number>();
     for (const file of files) {
-      if (file.group === undefined) continue;
+      // Unknown packages are not a section to filter by -- they are always shown
+      // beneath the real ones, so offering them as a checkbox would be a control
+      // that toggles nothing.
+      if (file.group === undefined || file.group === UNKNOWN_GROUP) continue;
       counts.set(file.group, (counts.get(file.group) ?? 0) + 1);
     }
     return Array.from(counts, ([label, count]) => ({ label, count })).sort(
@@ -124,7 +161,16 @@ export function DownloadPage({
         // download has no sections at all -- its weights and its projector are
         // ungrouped -- and dropping those here hid every row behind an empty
         // filter, which is a page that cannot download anything.
-        : files.filter((file) => file.group === undefined || selected.has(file.group));
+        // Unknown-family rows are kept whatever is selected: a package the
+        // installed engine cannot name yet is exactly what a reader searching by
+        // name is looking for, and hiding it behind a section filter is what made
+        // "libra" come back as "nothing in the selected sections".
+        : files.filter(
+            (file) =>
+              file.group === undefined ||
+              file.group === UNKNOWN_GROUP ||
+              selected.has(file.group),
+          );
     return narrowed
       .slice()
       .sort((left, right) => sectionRank(left.group ?? "") - sectionRank(right.group ?? ""));
@@ -203,6 +249,45 @@ export function DownloadPage({
   // Sections are drawn as headings only when the page actually has more than
   // one: a heading over the only list is a label doing no work.
   const divided = sections.length > 1;
+  // The section this page was opened from, in words -- used to tell the user
+  // what an unverified package will be installed as.
+  const category = group ?? FALLBACK_CATEGORY[kind];
+  const hasUnknown = shown.some((file) => file.group === UNKNOWN_GROUP);
+
+  // An unknown-family row is fetched only after a yes; everything else starts at
+  // once, the way it always has. The question is the app's own confirm card --
+  // portalled into the open dialog, so it draws above this page rather than
+  // behind it.
+  const requestDownload = (file: DownloadFile) => {
+    if (file.group !== UNKNOWN_GROUP) {
+      start(kind, file.repo, file.path);
+      return;
+    }
+    // The task the user is asserting by downloading from this page. Recorded so
+    // the finished file lists here even though the engine cannot name its family
+    // yet; harmless to the engine config, which still leaves it out.
+    const hint = hintTask(group, kind);
+    notifyAction({
+      key: CONFIRM_KEY,
+      tone: "confirm",
+      title: "Unverified model",
+      message: `This package's family couldn't be read, so ProjectZ can't verify it's a ${category} model. Install it for ${category} anyway?`,
+      actions: [
+        {
+          label: "Install anyway",
+          primary: true,
+          onSelect: () => {
+            clearNotification(CONFIRM_KEY);
+            if (hint !== null) {
+              void invoke("audio_model_hint", { name: file.name, task: hint }).catch(() => undefined);
+            }
+            start(kind, file.repo, file.path);
+          },
+        },
+        { label: "Cancel", onSelect: () => clearNotification(CONFIRM_KEY) },
+      ],
+    });
+  };
 
   return (
     <>
@@ -254,6 +339,13 @@ export function DownloadPage({
         </p>
       ) : (
         <>
+          {hasUnknown && (
+            <p className="mb-2 rounded-md border border-[color-mix(in_srgb,var(--danger)_26%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_6%,transparent)] px-3 py-2 text-[11px] leading-5 text-[var(--muted)]">
+              <span className="font-medium text-[var(--text)]">Unknown family.</span> These packages
+              couldn&apos;t be matched to a known {category} family, so ProjectZ can&apos;t verify them.
+              You can still download one — it will be installed for {category}.
+            </p>
+          )}
           <p className="mb-1 px-1 text-[11px] text-[var(--quiet)]">
             {matching.length}
             {selected.size > 0 && matching.length !== files.length ? ` of ${files.length}` : ""}{" "}
@@ -264,7 +356,15 @@ export function DownloadPage({
             {shown.map((file, index) => {
               const key = downloadKey(file);
               const job = jobs.find((entry) => entry.id === jobKey(kind, file.repo, file.path));
-              const heading = divided && file.group !== undefined && file.group !== shown[index - 1]?.group ? file.group : null;
+              // The unknown block has its own banner above, so it draws no
+              // heading; the others still split the list when there are several.
+              const heading =
+                divided &&
+                file.group !== undefined &&
+                file.group !== UNKNOWN_GROUP &&
+                file.group !== shown[index - 1]?.group
+                  ? file.group
+                  : null;
               return (
                 <Fragment key={key}>
                   {heading !== null && (
@@ -275,7 +375,8 @@ export function DownloadPage({
                     installed={installed.has(`${file.repo}/${file.name}`)}
                     job={job}
                     disabled={false}
-                    onDownload={() => start(kind, file.repo, file.path)}
+                    dim={file.group === UNKNOWN_GROUP}
+                    onDownload={() => requestDownload(file)}
                   />
                 </Fragment>
               );

@@ -131,16 +131,6 @@ pub fn stored(database: &crate::database::Database) -> Compression {
 /// What a tool result becomes once it is elided.
 const TOOL_STUB: &str = "[tool output elided to keep the conversation within the context window]";
 
-/// What a reply's tool record becomes in an older turn.
-///
-/// The record is carried on the reply's own text -- see [`crate::ai::recap`] -- so it
-/// is not a `tool` message and the elision above cannot reach it. It is still the
-/// part of a conversation that costs the most tokens for the least value once the
-/// turn is history, so it is elided the same way. The answer before the marker
-/// stays: that is what the model said, and a record of what it read is only worth a
-/// glance once the work is done.
-const RECORD_STUB: &str = "[tool record elided to keep the conversation within the context window]";
-
 /// The note left where older turns were dropped, so the model knows the history
 /// is not continuous rather than assuming it begins at the first message.
 const TRIM_NOTICE: &str =
@@ -269,23 +259,6 @@ pub fn apply(
                     object.insert("content".into(), Value::String(TOOL_STUB.to_string()));
                 }
             }
-            // A reply's tool record rides on its own text, so this is the other
-            // place a conversation keeps what a tool returned. Elided from the
-            // marker onward, leaving the answer it was attached to.
-            Some("assistant") => {
-                let Some(content) = object
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                else {
-                    continue;
-                };
-                let Some((answer, _)) = content.split_once(crate::ai::recap::MARKER) else {
-                    continue;
-                };
-                let replacement = format!("{}\n\n{RECORD_STUB}", answer.trim_end());
-                object.insert("content".into(), Value::String(replacement));
-            }
             _ => {}
         }
     }
@@ -337,15 +310,14 @@ pub fn apply(
 
 /// Compacts a stored conversation at the user's request and writes it back.
 ///
-/// The other door into the same trim: the automatic pass trims what one request
-/// sends and leaves the database alone, while this is the user asking for the
-/// same elision to be written down. One implementation, because two would
-/// eventually disagree about what "compressed" means.
+/// Compaction has one meaning here: the turns older than the protected tail are
+/// **kept for the reader and dropped from the request**. They stay in the
+/// transcript so nothing the user said disappears, are drawn dimmed, and are
+/// skipped by [`crate::ai::history::expand`] from then on. The automatic pass
+/// inside a run still elides tool bodies in the request copy; this is the same
+/// idea written down, at the moment the user asks for it.
 ///
-/// Only the elision depth is reached from here: a transcript on disk offers no
-/// measured window to aim at, and the summary door exists only inside a run.
-///
-/// `Ok(None)` means there was nothing old enough to compress.
+/// `Ok(None)` means every old turn was already forgotten.
 pub fn compact_session(
     database: &crate::database::Database,
     session_id: &str,
@@ -355,21 +327,45 @@ pub fn compact_session(
         return Err("Auto-compression is off. Turn it on in Settings → Model → Context.".into());
     }
     let mut messages = database.list_session_messages(session_id)?;
-    let outcome = apply(&mut messages, settings, None);
-    if outcome.removed == 0 {
+    let protected = settings.protect_recent.max(1);
+    let cut = messages.len().saturating_sub(protected);
+    if cut == 0 {
         return Ok(None);
     }
-    // The hidden user turn the transcript draws as a centred line, and the
-    // model receives on the next request, so it knows history was trimmed. A
-    // second pass has nothing left to stub, so it cannot stack a second notice.
-    let insert_at = messages
+
+    let mut changed = false;
+    for message in messages.iter_mut().take(cut) {
+        // Hidden turns are notices, not conversation; they keep their role.
+        if message.get("hidden").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if message.get("forgotten").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        message["forgotten"] = serde_json::json!(true);
+        changed = true;
+    }
+    if !changed {
+        return Ok(None);
+    }
+
+    // One marker at the boundary, so the dimmed block has a reason. It is hidden
+    // from the model and drawn as a centred line by the chat view; a second pass
+    // finds it already present rather than stacking another.
+    let already_noted = messages
         .iter()
-        .take_while(|message| message.get("role").and_then(Value::as_str) == Some("system"))
-        .count();
-    messages.insert(
-        insert_at,
-        json!({ "role": "user", "content": notice(), "hidden": true }),
-    );
+        .any(|message| message.get("content").and_then(Value::as_str) == Some(notice()));
+    if !already_noted {
+        let insert_at = messages
+            .iter()
+            .take_while(|message| message.get("role").and_then(Value::as_str) == Some("system"))
+            .count();
+        messages.insert(
+            insert_at,
+            json!({ "role": "user", "content": notice(), "hidden": true }),
+        );
+    }
+
     // Written through the session's own record, so the pin, the mode and the
     // rollups ride through untouched.
     let mut record = database.session_record(session_id)?;
@@ -380,7 +376,7 @@ pub fn compact_session(
         );
     }
     database.save_chat_session(&record)?;
-    tracing::info!(%session_id, removed = outcome.removed, "conversation compressed");
+    tracing::info!(%session_id, "conversation compacted");
     Ok(Some(messages))
 }
 
@@ -564,48 +560,6 @@ mod tests {
             .dropped
             .iter()
             .all(|(role, content)| role == "assistant" && !content.is_empty()));
-    }
-
-    /// A reply's tool record is elided with its answer left in place, and a second
-    /// pass finds nothing left to do. Without this the record added to every reply
-    /// would be the one part of a long conversation the elision depth could not
-    /// reach, and a conversation of tool-using replies would fill the window with
-    /// exactly the text this depth exists to give up.
-    #[test]
-    fn an_old_replys_tool_record_is_elided_and_its_answer_kept() {
-        let knobs = Compression {
-            protect_recent: 4,
-            ..settings()
-        };
-        let mut messages = vec![json!({ "role": "system", "content": "system prompt" })];
-        for index in 1..10 {
-            let content = if index % 2 == 0 {
-                format!(
-                    "answer {index}\n\n{}\n- Read file: a.rs\n  the whole file",
-                    crate::ai::recap::MARKER
-                )
-            } else {
-                format!("question {index}")
-            };
-            let role = if index % 2 == 0 { "assistant" } else { "user" };
-            messages.push(json!({ "role": role, "content": content }));
-        }
-        apply(&mut messages, knobs, None);
-        // Index 4 is inside the reach window: the record is gone, the answer is not.
-        let elided = messages[4]["content"].as_str().expect("content");
-        assert_eq!(elided, format!("answer 4\n\n{RECORD_STUB}"));
-        // The record is gone from that turn, so the marker cannot be found there.
-        assert!(!elided.contains(crate::ai::recap::MARKER));
-        // The turn nearest the reader is untouched -- it is what they are reading.
-        assert!(messages[8]["content"]
-            .as_str()
-            .expect("content")
-            .contains(crate::ai::recap::MARKER));
-
-        // A second pass changes nothing: the stub is the state, not a step.
-        let before = messages.clone();
-        apply(&mut messages, knobs, None);
-        assert_eq!(messages, before);
     }
 
     /// The stub is the state, not a step: a second pass over an already-stubbed

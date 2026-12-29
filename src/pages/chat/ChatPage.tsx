@@ -13,6 +13,7 @@ import { playAlertSound } from "../../features/notifications/sound";
 import { cachedNotificationSettings, soundFor, type AlertKind } from "../../features/notifications/settings";
 import FileChanges from "./FileChanges";
 import DocumentCards from "./DocumentCards";
+import MessageAttachments from "./MessageAttachments";
 import { markdownComponents, MarkdownActionsProvider } from "./markdownComponents";
 import ModelSwitcher from "../../components/ModelSwitcher";
 import ModeSelector from "../../components/ModeSelector";
@@ -153,6 +154,19 @@ function subagentStats(metrics: AiEvent["metrics"]): ToolStepStats | undefined {
  * reply even though nothing about those messages had changed.
  */
 const NO_STEPS: ActivityStep[] = [];
+
+/**
+ * The composer as last left, per conversation, for the life of the window.
+ *
+ * The database holds the durable copy, but leaving the chat view for another
+ * page (Statistics, Database, Jobs) unmounts this page and coming back mounts a
+ * fresh one. Keeping this beside the component lets the restored field paint on
+ * the very first frame, without waiting on a database read or risking the
+ * write still in flight from the unmount being read back as the old value.
+ *
+ * Bounded by the number of conversations already in memory as headers.
+ */
+const composerCache = new Map<string, { text: string; effort: string }>();
 
 /**
  * Tools allowed for one conversation, so the same prompt does not return on
@@ -685,7 +699,15 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
    * settings key is what survives a restart.
    */
   const composerSessionRef = useRef<string | null>(null);
-  const composerCacheRef = useRef<Map<string, { text: string; effort: string }>>(new Map());
+  /**
+   * The conversation whose composer has actually been restored into the field.
+   *
+   * Guards every save, especially the unmount flush: React's StrictMode runs an
+   * effect's cleanup once right after mounting, before a database read has
+   * answered, and writing there would put the empty provider default over the
+   * conversation's stored draft and effort.
+   */
+  const composerRestoredRef = useRef<string | null>(null);
   /** The draft as it stands right now, for the save-on-switch above. */
   const draftRef = useRef("");
   draftRef.current = input;
@@ -695,6 +717,25 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
   workspaceRootRef.current = workspaceRoot ?? null;
   const defaultEffortRef = useRef(defaultEffort);
   defaultEffortRef.current = defaultEffort;
+
+  /**
+   * Writes the open conversation's composer out: memory for this window, the
+   * database for the next launch.
+   *
+   * A no-op until that conversation's composer has been restored, so neither the
+   * StrictMode remount nor a switch that raced its read can overwrite the saved
+   * value with the placeholder defaults.
+   */
+  const persistComposer = useCallback(() => {
+    const id = composerSessionRef.current;
+    if (!id || composerRestoredRef.current !== id) return;
+    const record = { text: draftRef.current, effort: effortRef.current };
+    composerCache.set(id, record);
+    void invoke("database_set_setting", {
+      key: `session.${id}.composer`,
+      value: record,
+    }).catch(() => undefined);
+  }, []);
   /**
    * Conversations whose model has already been restored.
    *
@@ -834,20 +875,16 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
      *
      * Everything typed here, and the effort it was being written at, is saved as
      * the conversation is left and restored as the next one is opened -- one
-     * write per switch rather than one per keystroke. Before this, the draft and
-     * the effort were window state: text written in one conversation appeared in
-     * every other one, and an effort chosen here followed the user into a
-     * conversation that had never asked for it.
+     * write per switch rather than one per keystroke, plus the unmount flush
+     * below for leaving the chat view without changing conversation. Before
+     * this, the draft and the effort were window state: text written in one
+     * conversation appeared in every other one, and an effort chosen here
+     * followed the user into a conversation that had never asked for it.
      */
     const composerFrom = composerSessionRef.current;
     if (composerFrom !== nextId) {
       if (composerFrom) {
-        const record = { text: draftRef.current, effort: effortRef.current };
-        composerCacheRef.current.set(composerFrom, record);
-        void invoke("database_set_setting", {
-          key: `session.${composerFrom}.composer`,
-          value: record,
-        }).catch(() => undefined);
+        persistComposer();
         // The folder follows the conversation too. Saved through the same writer
         // the header uses, so the tools and the composer cannot disagree.
         void invoke("database_set_setting", {
@@ -856,6 +893,7 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
         }).catch(() => undefined);
       }
       composerSessionRef.current = nextId;
+      composerRestoredRef.current = null;
       // Abbreviations were resolved against the folder that was open when the
       // draft was typed, so they belong to that conversation's composer.
       trimmedPathsRef.current.clear();
@@ -863,10 +901,11 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
       // another. Attachments stay where they were written.
       restoreAttachments([]);
 
-      const cached = nextId ? composerCacheRef.current.get(nextId) : undefined;
+      const cached = nextId ? composerCache.get(nextId) : undefined;
       if (cached) {
         setInput(cached.text);
         setEffort(cached.effort || EFFORT_PROVIDER_DEFAULT);
+        composerRestoredRef.current = nextId;
       } else if (nextId) {
         void invoke<{ text?: string; effort?: string } | null>("database_get_setting", {
           key: `session.${nextId}.composer`,
@@ -875,10 +914,14 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
             // A second switch before the read lands must not write this
             // conversation's draft over the one now on screen.
             if (sessionIdRef.current !== nextId) return;
-            setInput(record?.text ?? "");
-            setEffort(
-              record?.effort || defaultEffortRef.current || EFFORT_PROVIDER_DEFAULT,
-            );
+            const text = record?.text ?? "";
+            const effort = record?.effort ?? "";
+            setInput(text);
+            setEffort(effort || defaultEffortRef.current || EFFORT_PROVIDER_DEFAULT);
+            // Kept for the window so returning from another page restores the
+            // field synchronously rather than waiting on this read again.
+            composerCache.set(nextId, { text, effort });
+            composerRestoredRef.current = nextId;
           })
           .catch(() => undefined);
       } else {
@@ -992,6 +1035,25 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
     liveStartedAtRef.current = run?.startedAt ?? 0;
     setRunning(Boolean(run));
   }, [activeId, session?.id, session?.messages, sessionLoading]);
+
+  /*
+   * Leaving the chat view -- Statistics, Database, Jobs -- unmounts this page
+   * without changing the conversation, so the switch above never runs.
+   *
+   * Flush the composer here (and on pagehide, for a reload or quit), or the
+   * effort and draft picked in the conversation were gone the moment the view
+   * returned and the fresh page fell back to the default. `persistComposer`
+   * itself refuses to write before the conversation's composer has been
+   * restored, which is what makes the StrictMode remount safe.
+   */
+  useEffect(() => {
+    const flush = () => persistComposer();
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, [persistComposer]);
 
   /**
    * The local model's context size, read from its runtime settings.
@@ -1489,9 +1551,22 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
           content: payload.text || "Context was compacted to keep this reply within the model's window.",
           hidden: true,
         };
-        run.baseMessages = [...run.baseMessages, notice];
+        // Everything older than the protected tail is kept for the reader and
+        // dropped from later requests. Marked here rather than on the backend
+        // because this is the copy the next send is built from.
+        const keep = Number(payload.metrics?.keep_recent ?? 0);
+        const forgetOlder = (list: ChatMessage[]) => {
+          if (keep <= 0) return list;
+          const cut = Math.max(0, list.length - keep);
+          return list.map((message, index) =>
+            index < cut && !message.hidden && !message.forgotten
+              ? { ...message, forgotten: true }
+              : message,
+          );
+        };
+        run.baseMessages = [...forgetOlder(run.baseMessages), notice];
         if (isActive) {
-          const next = [...messagesRef.current, notice];
+          const next = [...forgetOlder(messagesRef.current), notice];
           messagesRef.current = next;
           setMessages(next);
           autoFollowRef.current = true;
@@ -1608,6 +1683,10 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
           failed: false,
           running: true,
           startedAt: Date.now(),
+          ...(payload.metrics.id ? { id: payload.metrics.id } : {}),
+          ...(payload.metrics.call_arguments ? { arguments: payload.metrics.call_arguments } : {}),
+          ...(typeof payload.metrics.round === "number" ? { round: payload.metrics.round } : {}),
+          ...(typeof payload.metrics.assistant_content === "string" ? { assistantContent: payload.metrics.assistant_content } : {}),
         });
         if (isActive) {
           streamActivityRef.current = [...steps];
@@ -1630,6 +1709,10 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
           // What the model was handed, so opening the row shows the real result
           // rather than the one-line summary beside it.
           if (metrics.output) open.output = metrics.output;
+          if (metrics.id) open.id = metrics.id;
+          if (metrics.call_arguments) open.arguments = metrics.call_arguments;
+          if (typeof metrics.round === "number") open.round = metrics.round;
+          if (typeof metrics.assistant_content === "string") open.assistantContent = metrics.assistant_content;
           // The model's own copy of the result, kept for the next turn's record.
           // Separate from `output`: the panel shows a short reading of it, while
           // the next request needs everything the model actually saw.
@@ -1661,6 +1744,10 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
             running: false,
             ...(metrics.cached ? { cached: true } : {}),
             ...(metrics.output ? { output: metrics.output } : {}),
+            ...(metrics.id ? { id: metrics.id } : {}),
+            ...(metrics.call_arguments ? { arguments: metrics.call_arguments } : {}),
+            ...(typeof metrics.round === "number" ? { round: metrics.round } : {}),
+            ...(typeof metrics.assistant_content === "string" ? { assistantContent: metrics.assistant_content } : {}),
             ...(metrics.context ? { context: metrics.context } : {}),
             ...(metrics.diff ? { diff: metrics.diff } : {}),
             ...(metrics.created ? { created: true } : {}),
@@ -2014,12 +2101,11 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
     onMessagesChange(sessionId, requestMessages);
 
     await listenerReadyRef.current;
-    // What each earlier reply did, carried on that reply's own text. The backend is
-    // sent only `{role, content}`, so without this the model remembers what it said
-    // and not what it saw. Derived here from the stored steps, so the bytes are
-    // identical every turn -- and the same Rust function does it for a job and for a
-    // message from a phone, which is what keeps all three prefixes alike.
-    const wireMessages = await invoke<ChatMessage[]>("ai_recap_messages", { messages: requestMessages });
+    // Each earlier reply's tools replayed as the real call and result turns they
+    // were, so the model remembers what it saw without a written summary it might
+    // imitate. Derived from the stored steps, so the bytes are identical every
+    // turn -- and the same Rust expander serves a job and a phone message.
+    const wireMessages = await invoke<ChatMessage[]>("ai_tool_history_messages", { messages: requestMessages });
     try {
       await invoke("ai_chat", {
         request: { run_id: runId, session_id: sessionId, session_title: sessionTitle || undefined, messages: wireMessages, endpoint_id: endpointId || null, local_model: Boolean(localModelId), model: localModelId ? "projectz-local" : model || null, // Sent verbatim when there is a level to send: the value came from the
@@ -2027,7 +2113,10 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
         // here is what causes HTTP 400. An empty value is the provider's own default
         // and sends **no field at all**, which is what lets the provider choose --
         // rather than the app choosing for it from a vocabulary it never offered.
-        reasoning: canSetEffort && effort ? effort : undefined, web_search_enabled: mode === "agent", mode, permission, attachments: requestAttachments.map(({ name, mime_type, data_base64 }) => ({ name, mime_type, data_base64 })), skill_ids: skillIds },
+        reasoning: canSetEffort && effort ? effort : undefined, web_search_enabled: mode === "agent", mode, permission,
+        // Files travel on their own user turn now; the top-level list is the
+        // legacy channel shape and would duplicate the same bytes here.
+        attachments: [], skill_ids: skillIds },
       });
       return true;
     } catch (reason: unknown) {
@@ -2268,9 +2357,19 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
     hidden = false,
   ) => {
     const nextMessages = [...baseMessages];
+    // Files sent with this turn stay on the turn: the transcript draws them,
+    // the store writes the payload under each id, and every later request
+    // replays them so the model still has the document.
+    const messageAttachments = requestAttachments.map((file) => ({
+      id: crypto.randomUUID(),
+      name: file.name,
+      mime_type: file.mime_type,
+      data_base64: file.data_base64,
+    }));
     nextMessages.push({
       role: "user" as const,
       content: messageText,
+      ...(messageAttachments.length > 0 ? { attachments: messageAttachments } : {}),
       // A hidden turn is input the model needs but the user must not read as their
       // own words -- a finished sub-agent's report, whose result is shown on its
       // tool row instead.
@@ -2286,7 +2385,21 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
     // A conversation this send created is new to the remembered map, so the pair it
     // was created with is recorded against it here. Without this the restore effect
     // would find nothing for it and fall back to the stored header instead.
-    if (!existing) rememberWorkingMode(mode, permission);
+    if (!existing) {
+      rememberWorkingMode(mode, permission);
+      // The composer had no conversation id until this send created one. Hand it
+      // over now, already marked restored, so the switch effect that runs when the
+      // new id lands does not read "nothing saved for this conversation" and reset
+      // the effort to the app-wide default the moment the message was sent.
+      const record = { text: clearDraft ? "" : draftRef.current, effort: effortRef.current };
+      composerSessionRef.current = sessionId;
+      composerRestoredRef.current = sessionId;
+      composerCache.set(sessionId, record);
+      void invoke("database_set_setting", {
+        key: `session.${sessionId}.composer`,
+        value: record,
+      }).catch(() => undefined);
+    }
     onFirstSend();
     // Names the chat from the opening message, in parallel with the reply
     // rather than after it, so the sidebar updates sooner.
@@ -2856,7 +2969,11 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
                   );
                 })()
               ) : (
-              <article key={`${index}-${message.role}`} className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}>
+              <article
+                key={`${index}-${message.role}`}
+                title={message.forgotten ? "Forgotten from context: kept in the transcript, no longer sent to the model." : undefined}
+                className={`flex ${message.role === "user" ? "justify-end" : "justify-start"} ${message.forgotten ? "opacity-40" : ""}`}
+              >
                 <div className={`group min-w-0 max-w-[85%] break-words text-[14px] leading-7 sm:max-w-[78%] ${message.role === "user" ? "whitespace-pre-wrap rounded-2xl rounded-br-md bg-[var(--raised)] px-4 py-3 text-[var(--text)]" : "py-1 text-[var(--text)]"}`}>
                   {message.role === "assistant" ? <>
                     {/* The panel supersedes the old inline reasoning block. A thought
@@ -2881,7 +2998,23 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
                         them reachable for keyboard users, and the `min-h-8` row reserves the space up front so
                         revealing the bar never reflows the message text. */}
                     <div className={`mt-2 flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--quiet)] transition-opacity ${speech.speaking === `assistant-${index}` ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}>
-                      {showMetrics && message.metrics && <span title={message.metrics.generation_rate_estimated ? "Generation rate estimated from response length" : "Generation rate reported by the local model server"}>{message.metrics.prompt_tokens != null ? `${message.metrics.prompt_tokens.toLocaleString()} prompt · ` : ""}{message.metrics.completion_tokens != null ? `${message.metrics.completion_tokens.toLocaleString()} completion · ` : ""}Prompt {message.metrics.prompt_seconds.toFixed(1)}s · Generation {message.metrics.generation_seconds.toFixed(1)}s · {message.metrics.generation_rate_estimated ? "~" : ""}{message.metrics.tokens_per_second.toFixed(1)} tok/s{message.metrics.prompt_eval_tokens_per_second != null ? ` · PP ${message.metrics.prompt_eval_tokens_per_second.toFixed(1)} tok/s` : ""}</span>}
+                      {showMetrics && message.metrics && (() => {
+                        // "Context" is the conversation when this reply *started*
+                        // -- the same figure the Context chart plots, so the two
+                        // read alike. The spend (every tool round re-sends the
+                        // whole conversation) is a different number and is shown
+                        // beside it, labelled, instead of being passed off as the
+                        // prompt: otherwise a tool-heavy reply reports more than
+                        // the window and the next reply appears to shrink.
+                        const context = message.metrics.context_tokens ?? message.metrics.prompt_tokens;
+                        const completion = message.metrics.completion_tokens;
+                        const spent = message.metrics.used_prompt_tokens;
+                        const requests = message.metrics.requests;
+                        const spend = spent != null && spent !== context
+                          ? ` · ${spent.toLocaleString()} used${requests && requests > 1 ? ` over ${requests} requests` : ""}`
+                          : "";
+                        return <span title={message.metrics.generation_rate_estimated ? "Generation rate estimated from response length" : "Generation rate reported by the local model server"}>{context != null ? `${context.toLocaleString()} context · ` : ""}{completion != null ? `${completion.toLocaleString()} completion · ` : ""}Prompt {message.metrics.prompt_seconds.toFixed(1)}s · Generation {message.metrics.generation_seconds.toFixed(1)}s · {message.metrics.generation_rate_estimated ? "~" : ""}{message.metrics.tokens_per_second.toFixed(1)} tok/s{message.metrics.prompt_eval_tokens_per_second != null ? ` · PP ${message.metrics.prompt_eval_tokens_per_second.toFixed(1)} tok/s` : ""}{spend}</span>;
+                      })()}
                       <div className="flex items-center gap-1">
                         <button type="button" onClick={() => void copyMessage(message.content, index)} className="inline-flex min-h-8 items-center gap-1 rounded px-1.5 hover:bg-[var(--raised)] hover:text-[var(--text)]" aria-label={copiedIndex === index ? "Copied response" : "Copy response"} title={copiedIndex === index ? "Copied" : "Copy response"}>{copiedIndex === index ? <Check size={13} /> : <Clipboard size={13} />}<span>{copiedIndex === index ? "Copied" : "Copy"}</span></button>
                         {/* Beside Copy because it acts on the same thing: the text of
@@ -2932,7 +3065,16 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
                       The user's own text goes through `userTextOnly` because a
                       stored message carries the skills applied to it, which the
                       model needs and the reader does not. */}
-                  </> : <PathText text={userTextOnly(message.content)} root={workspaceRoot} />}
+                  </> : (
+                    <div className="flex flex-col gap-2">
+                      {message.attachments && message.attachments.length > 0 && (
+                        <MessageAttachments attachments={message.attachments} />
+                      )}
+                      {userTextOnly(message.content) && (
+                        <PathText text={userTextOnly(message.content)} root={workspaceRoot} />
+                      )}
+                    </div>
+                  )}
                 </div>
               </article>
               );
@@ -3118,7 +3260,7 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
                 slashExact ? "text-[var(--accent)] underline underline-offset-4" : "text-[var(--text)]"
               }`}
             />
-            {running && localModelId && backgroundRunsRef.current.get(runIdRef.current)?.isReasoning && <button type="button" onClick={() => void skipReasoning()} className="mt-0.5 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--raised)] px-3 text-xs text-[var(--text)] transition-colors hover:bg-[color-mix(in_srgb,var(--accent)_20%,var(--raised))] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]" aria-label="Skip reasoning" title="End reasoning and continue the answer"><SkipForward size={14} />Skip reasoning</button>}
+            {running && localModelId && !localModelId.startsWith("strata:") && backgroundRunsRef.current.get(runIdRef.current)?.isReasoning && <button type="button" onClick={() => void skipReasoning()} className="mt-0.5 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--raised)] px-3 text-xs text-[var(--text)] transition-colors hover:bg-[color-mix(in_srgb,var(--accent)_20%,var(--raised))] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]" aria-label="Skip reasoning" title="End reasoning and continue the answer"><SkipForward size={14} />Skip reasoning</button>}
             {running && <button type="button" onClick={stop} className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full bg-[var(--raised)] text-[var(--text)] transition-colors hover:bg-[color-mix(in_srgb,var(--accent)_20%,var(--raised))] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]" aria-label="Stop generating" title="Stop generating"><Square size={14} fill="currentColor" /></button>}
             {/* Push to talk. The device is open only between the two presses, so the
                 button's state is the whole truth about whether anything records. */}

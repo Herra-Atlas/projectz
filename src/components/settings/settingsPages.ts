@@ -21,8 +21,24 @@ export type SpeechStage = "Voice recognition" | "Wake word" | "Speech to text";
 
 export type SettingsPage =
   | { view: "providers" }
+  /* The other direction: a key a program uses to call *this* app's models. Beside
+     Providers because both answer "where do models come from", but the record is
+     the opposite direction, which is why it is its own page. */
+  | { view: "api" }
+  /* The name this installation answers to, and its certificate. One page for the
+     whole installation: the API reads it today and the website will. Under
+     Advanced because it is installation plumbing rather than a provider. */
+  | { view: "customEndpoint" }
+  /* The local Tor runtime and which outbound scopes route through it. Under
+     Advanced beside the custom endpoint because both are installation-level
+     network plumbing rather than an everyday setting. */
+  | { view: "tor" }
   | { view: "local" }
   | { view: "engines" }
+  /* The second local runtime: its own models, launch flags and updater. A page
+     of its own rather than a section on Local, because none of the llama.cpp
+     flag surface applies to it. */
+  | { view: "strata" }
   /* Speech, its own section rather than a half of the Local page. The voices
      (synthesis) and the models (recognition) answer a different question than
      the GGUF models do, so they are two pages, each carrying its own settings
@@ -56,6 +72,10 @@ export type SettingsPage =
      how context is kept inside the window. Four pages so a reader tuning them
      does not scroll unrelated rows to do it. */
   | { view: "mainModel" }
+  /* How much of a tool's result reaches the model: the caps a long file or a
+     build log are measured against. A sub page of Main model because it tunes
+     the same conversation's behaviour rather than selecting a model. */
+  | { view: "toolLimits" }
   | { view: "subagents" }
   | { view: "auxiliary" }
   | { view: "context" }
@@ -93,8 +113,12 @@ export type SettingsPage =
  */
 const PAGE_NAMES: Record<SettingsPage["view"], string> = {
   providers: "Providers",
+  api: "API",
+  customEndpoint: "Custom endpoint",
+  tor: "Tor",
   local: "Local models",
   engines: "Engines",
+  strata: "Strata",
   stt: "Speech to text",
   tts: "Text to speech",
   voiceEnroll: "Enrolling a voice",
@@ -107,6 +131,7 @@ const PAGE_NAMES: Record<SettingsPage["view"], string> = {
   notifications: "Notifications",
   taste: "Taste",
   mainModel: "Main model",
+  toolLimits: "Tool limits",
   subagents: "Subagents",
   auxiliary: "Auxiliary models",
   context: "Context",

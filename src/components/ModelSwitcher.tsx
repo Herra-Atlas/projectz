@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, ChevronDown, Cpu, Search, Star } from "lucide-react";
+import { Boxes, Check, ChevronDown, Cpu, Search, Star } from "lucide-react";
 import { modelKey, useModelRegistry } from "../features/models/useModelRegistry";
 import { displayModelName } from "../features/models/modelName";
 import { loadManyCapabilities, type ModelCapabilities } from "../features/models/modelCapabilities";
@@ -103,6 +103,11 @@ export default function ModelSwitcher({ selectedEndpoint, selectedModel, localMo
     }))
     .filter((group) => group.entries.length > 0);
   const filteredLocal = localModels.filter((model) => matches(model.name, "local"));
+  // The two local runtimes are separate programs with separate lifecycles, so
+  // they are separate sections: a llama.cpp GGUF and a Strata model do not
+  // share an engine, a port or a settings page.
+  const llamaLocal = filteredLocal.filter((model) => model.runtime !== "strata");
+  const strataLocal = filteredLocal.filter((model) => model.runtime === "strata");
 
   const selectRemoteModel = (endpointId: string, model: string) => {
     onSelect(endpointId, model);
@@ -115,6 +120,19 @@ export default function ModelSwitcher({ selectedEndpoint, selectedModel, localMo
     localStorage.setItem(SELECTED_MODEL_KEY, JSON.stringify({ localModelId: model.id }));
     setOpen(false);
   };
+
+  const renderLocalModel = (item: LocalModel, runtime: "llama" | "strata") => (
+    <div key={item.id} className="flex min-h-9 items-center gap-2 rounded-md hover:bg-[var(--raised)]">
+      <button type="button" onClick={() => selectLocalModel(item)} className="flex min-w-0 flex-1 items-center gap-2 rounded px-1.5 py-1 text-left text-[13px]" aria-current={localModelId === item.id ? "true" : undefined}>
+        {runtime === "strata"
+          ? <Boxes size={14} className="shrink-0 text-[var(--quiet)]" />
+          : <Cpu size={14} className="shrink-0 text-[var(--quiet)]" />}
+        <span className="min-w-0 flex-1 truncate">{item.name}</span>
+        <LocalModelBadges model={item} hasProjector={localProjectors[item.id] === true} />
+        {localModelId === item.id && <Check size={14} className="shrink-0 text-[var(--accent)]" />}
+      </button>
+    </div>
+  );
 
   // The star is outline-only now, so a favorited model is marked by colour and
   // by staying visible -- an unfilled star that also hid until hover would say
@@ -158,7 +176,8 @@ export default function ModelSwitcher({ selectedEndpoint, selectedModel, localMo
         <div aria-label="Available models" className="min-h-0 overflow-y-auto p-2">
           {favoritesShown.length > 0 && <section><h3 className="px-2 pb-1 pt-1 text-[10px] font-semibold text-[var(--accent)]">FAVORITES</h3>{favoritesShown.map(renderModel)}</section>}
           {grouped.map(({ endpoint, entries: models }) => <section key={endpoint.id} className="mt-2"><h3 className="px-2 pb-1 pt-1 text-[10px] font-semibold text-[var(--quiet)]">{endpoint.name.toUpperCase()}</h3>{models.map(renderModel)}</section>)}
-          {filteredLocal.length > 0 && <section className="mt-2"><h3 className="px-2 pb-1 pt-1 text-[10px] font-semibold text-[var(--quiet)]">LOCAL</h3>{filteredLocal.map((item) => <div key={item.id} className="flex min-h-9 items-center gap-2 rounded-md hover:bg-[var(--raised)]"><button type="button" onClick={() => selectLocalModel(item)} className="flex min-w-0 flex-1 items-center gap-2 rounded px-1.5 py-1 text-left text-[13px]" aria-current={localModelId === item.id ? "true" : undefined}><Cpu size={14} className="shrink-0 text-[var(--quiet)]" /><span className="min-w-0 flex-1 truncate">{item.name}</span><LocalModelBadges model={item} hasProjector={localProjectors[item.id] === true} />{localModelId === item.id && <Check size={14} className="shrink-0 text-[var(--accent)]" />}</button></div>)}</section>}
+          {llamaLocal.length > 0 && <section className="mt-2"><h3 className="px-2 pb-1 pt-1 text-[10px] font-semibold text-[var(--quiet)]">LLAMA.CPP · LOCAL</h3>{llamaLocal.map((item) => renderLocalModel(item, "llama"))}</section>}
+          {strataLocal.length > 0 && <section className="mt-2"><h3 className="px-2 pb-1 pt-1 text-[10px] font-semibold text-[var(--quiet)]">STRATA · LOCAL</h3>{strataLocal.map((item) => renderLocalModel(item, "strata"))}</section>}
           {favoritesShown.length === 0 && grouped.length === 0 && filteredLocal.length === 0 && <p className="px-2 py-5 text-sm text-[var(--muted)]">{groups.length || localModels.length ? "No models match that search." : "Add a provider or local GGUF model in Settings."}</p>}
         </div>
       </div>}

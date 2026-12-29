@@ -1,7 +1,7 @@
 pub mod compact;
+pub mod history;
 pub mod local;
 pub mod prompts;
-pub mod recap;
 pub mod remote;
 pub mod run;
 pub mod runtime;

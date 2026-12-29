@@ -27,6 +27,14 @@ export type ModelPageProps = {
   groups: ModelGroup[];
   /** Locally installed GGUF models, alongside the provider models. */
   localModels: LocalModel[];
+  /**
+   * Opens the tool-limit sub page.
+   *
+   * A callback rather than the page navigating itself: the settings modal owns
+   * the visit history, so Back returns to Main model without this page knowing
+   * it was opened from there.
+   */
+  onOpenToolLimits?: () => void;
 };
 
 /**

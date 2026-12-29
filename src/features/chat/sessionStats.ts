@@ -30,8 +30,16 @@ export type SessionStats = {
   /** Summed time spent generating, across measured replies. */
   generationSeconds: number;
   promptSeconds: number;
-  /** Completion tokens per second across all measured replies. */
-  aggregateTokensPerSecond: number;
+  /**
+   * Mean of the per-reply measured generation rates.
+   *
+   * A reply's own reported rate is used rather than dividing its last-round
+   * completion by the whole reply's elapsed time: a tool-heavy reply performs
+   * several generations and its wall-clock span is much longer than any one of
+   * them, so that ratio understated the speed by a large factor. Null when no
+   * reply reported a measured rate.
+   */
+  averageTokensPerSecond: number | null;
   /** Mean of the per-reply prompt-processing rates, when reported. */
   averagePromptTokensPerSecond: number | null;
   /** Largest prompt size seen, i.e. how full the context got. */
@@ -62,7 +70,7 @@ export type ReplySample = {
   contextTokens: number;
   completionTokens: number;
   generationSeconds: number;
-  /** Completion tokens per second for this reply, or null when unmeasured. */
+  /** The reply's own measured generation rate, or null when unmeasured. */
   tokensPerSecond: number | null;
   /** True when the rate was inferred from text length rather than reported. */
   rateEstimated: boolean;
@@ -98,7 +106,7 @@ const emptyStats = (session: ChatSession): SessionStats => ({
   tools: [],
   generationSeconds: 0,
   promptSeconds: 0,
-  aggregateTokensPerSecond: 0,
+  averageTokensPerSecond: null,
   averagePromptTokensPerSecond: null,
   peakContextTokens: 0,
   hasEstimatedRates: false,
@@ -118,14 +126,17 @@ const add = (values: number[]) => values.reduce((total, value) => total + value,
 /**
  * Derives display figures for the session overview.
  *
- * Rates are aggregated from totals rather than averaged per reply, so one slow
- * long answer is not counted as heavily as one fast short answer. Only replies
- * that actually reported timing contribute, and a reply's estimated rate is
- * excluded from the prompt-processing average because it is not measured.
+ * Generation speed is the mean of the replies' own measured rates, the same
+ * figure each message shows: a reply that ran tools generated several times
+ * inside one wall-clock span, so a total-tokens-over-total-seconds ratio is not
+ * comparable with the per-reply rates. Prompt processing is averaged the same
+ * way, and only replies with reported timing contribute; an inferred rate is
+ * excluded from the prompt average because it is not measured.
  */
 export function computeSessionStats(session: ChatSession): SessionStats {
   const stats = emptyStats(session);
   const promptRates: number[] = [];
+  const generationRates: number[] = [];
   const models = new Set<string>();
   const providers = new Set<string>();
   const tools = new Map<string, ToolUsage>();
@@ -202,6 +213,13 @@ export function computeSessionStats(session: ChatSession): SessionStats {
     // A reply with no usage reporting contributes nothing to the charts, so it
     // is left out rather than plotted as a zero that looks like a stall.
     const completionTokens = metrics.completion_tokens ?? 0;
+    // The reply's own measured rate, the same figure the message's metrics row
+    // shows. Dividing instead by `generation_seconds` was wrong for a reply that
+    // ran tools: the numerator is only the final round's output while the
+    // denominator spans every round, so a 92 tok/s reply plotted as 4.8.
+    const reportedRate = measured && Number.isFinite(metrics.tokens_per_second) && metrics.tokens_per_second > 0
+      ? metrics.tokens_per_second
+      : null;
     if (metrics.prompt_tokens != null || metrics.completion_tokens != null) {
       stats.replies.push({
         index: stats.assistantMessages,
@@ -209,9 +227,7 @@ export function computeSessionStats(session: ChatSession): SessionStats {
         completionTokens,
         generationSeconds: metrics.generation_seconds,
         // A rate is only shown when the model reported the timing behind it.
-        tokensPerSecond: measured && metrics.generation_seconds > 0
-          ? completionTokens / metrics.generation_seconds
-          : null,
+        tokensPerSecond: reportedRate,
         rateEstimated: metrics.generation_rate_estimated === true,
       });
       // The context chart follows the same measure. It is tracked separately from
@@ -235,14 +251,13 @@ export function computeSessionStats(session: ChatSession): SessionStats {
 
     if (!measured) continue;
     stats.measuredReplies += 1;
+    if (reportedRate != null) generationRates.push(reportedRate);
     if (metrics.prompt_eval_tokens_per_second != null) promptRates.push(metrics.prompt_eval_tokens_per_second);
   }
 
   stats.totalTokens = stats.promptTokens + stats.completionTokens;
   stats.usedTotalTokens = stats.usedPromptTokens + stats.usedCompletionTokens;
-  stats.aggregateTokensPerSecond = stats.generationSeconds > 0
-    ? stats.completionTokens / stats.generationSeconds
-    : 0;
+  stats.averageTokensPerSecond = generationRates.length > 0 ? add(generationRates) / generationRates.length : null;
   stats.averagePromptTokensPerSecond = promptRates.length > 0 ? add(promptRates) / promptRates.length : null;
   stats.cacheHitRate = stats.cachePromptTokens > 0 ? stats.cachedTokens / stats.cachePromptTokens : null;
   stats.models = [...models];

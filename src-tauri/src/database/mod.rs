@@ -11,9 +11,12 @@ use crate::ai::{
     remote::types::Endpoint,
 };
 
+pub mod api;
+mod attachments;
 pub mod jobs;
 pub mod statistics;
 pub mod taste;
+pub mod tor;
 pub mod transcripts;
 pub mod workspaces;
 
@@ -27,7 +30,7 @@ pub struct Database {
 /// both refer to this, so adding a migration is one edit here plus one in
 /// `migrate`. Before this existed, each new migration silently broke a test that
 /// had hardcoded the old number.
-pub const LATEST_SCHEMA_VERSION: i64 = 20;
+pub const LATEST_SCHEMA_VERSION: i64 = 25;
 
 /// The current time as UTC ISO-8601, the format every timestamp uses.
 ///
@@ -354,6 +357,9 @@ impl Database {
                     sees_images: None,
                     hears_audio: None,
                     speaks: None,
+                    // Only rows in this table are GGUF files served by
+                    // llama.cpp; Strata's rows are synthesised in memory.
+                    runtime: "llama".to_string(),
                 })
             })
             .map_err(|error| error.to_string())?;
@@ -362,12 +368,22 @@ impl Database {
     }
 
     pub fn save_local_model(&self, model: &LocalModel) -> Result<(), String> {
-        self.connection.lock().map_err(|error| error.to_string())?.execute("INSERT INTO local_models (id,name,path,size_bytes,settings_json) VALUES (?1,?2,?3,?4,'{}') ON CONFLICT(id) DO UPDATE SET name=excluded.name,path=excluded.path,size_bytes=excluded.size_bytes", params![model.id, model.name, model.path, i64::try_from(model.size_bytes).map_err(|error| error.to_string())?]).map_err(|error| error.to_string())?;
+        let connection = self.connection.lock().map_err(|error| error.to_string())?;
+        connection.execute("INSERT INTO local_models (id,name,path,size_bytes,settings_json) VALUES (?1,?2,?3,?4,'{}') ON CONFLICT(id) DO UPDATE SET name=excluded.name,path=excluded.path,size_bytes=excluded.size_bytes", params![model.id, model.name, model.path, i64::try_from(model.size_bytes).map_err(|error| error.to_string())?]).map_err(|error| error.to_string())?;
+        remember_local_model_name(&connection, &model.id, &model.name)?;
         Ok(())
     }
 
     pub fn remove_local_model(&self, id: &str) -> Result<(), String> {
         let connection = self.connection.lock().map_err(|error| error.to_string())?;
+        let name: Option<String> = connection
+            .query_row("SELECT name FROM local_models WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .ok();
+        if let Some(name) = name {
+            remember_local_model_name(&connection, id, &name)?;
+        }
         connection
             .execute("DELETE FROM local_models WHERE id=?1", [id])
             .map_err(|error| error.to_string())?;
@@ -388,6 +404,44 @@ impl Database {
             )
             .map_err(|error| error.to_string())?;
         Ok(())
+    }
+
+    /// Remembers a model name outside the live registry, for statistics.
+    pub fn remember_model_name(&self, id: &str, name: &str) -> Result<(), String> {
+        let connection = self.connection.lock().map_err(|error| error.to_string())?;
+        remember_local_model_name(&connection, id, name)
+    }
+
+    /// Names of local models, including ones whose rows were deleted.
+    ///
+    /// The statistics page only receives an id on an old reply, so a name has to
+    /// survive the row being removed or history from a deleted model becomes an
+    /// unreadable UUID. Active rows are folded in here as well, so a model saved
+    /// before this history existed still resolves.
+    pub fn local_model_name_history(&self) -> Result<std::collections::BTreeMap<String, String>, String> {
+        let connection = self.connection.lock().map_err(|error| error.to_string())?;
+        let mut names: std::collections::BTreeMap<String, String> = connection
+            .query_row(
+                "SELECT value FROM settings WHERE key='local.model_names'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let mut statement = connection
+            .prepare("SELECT id, name FROM local_models")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            let (id, name) = row.map_err(|error| error.to_string())?;
+            names.insert(id, name);
+        }
+        Ok(names)
     }
 
     pub fn setting<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
@@ -573,6 +627,11 @@ impl Database {
                     "permission",
                     "kind",
                     "parentSessionId",
+                    // The taste opt-out. Copied through on a follow-up save so a
+                    // `/compact` or retry cannot silently re-enrol a conversation
+                    // the user excluded -- that would leak exactly the text they
+                    // asked to keep out of the learner.
+                    "excludeTaste",
                     // A sub-agent's outcome. Copied through on a follow-up so a run
                     // that failed is still drawn as failed until it is saved again
                     // with a new result.
@@ -626,8 +685,14 @@ impl Database {
         // written with those and a column each would mean a migration for two
         // short strings. A missing `kind` is a chat, which is what every
         // conversation written before this reads as.
+        //
+        // `excludeTaste` is the per-conversation opt-out from the taste learner.
+        // Absent reads as `false`, so every stored conversation stays learnable
+        // until the user opts it out. The watermark table needs no change: the
+        // learner's pending query skips a conversation whose metadata says so, so
+        // its text is never read, batched, or sent to a model.
         let metadata = json(
-            &serde_json::json!({"pinned": session["pinned"].as_bool().unwrap_or(false), "renamed": session["renamed"].as_bool().unwrap_or(false), "renamedByUser": session["renamedByUser"].as_bool().unwrap_or(false), "dotColor": dot_color, "mode": session["mode"].as_str().unwrap_or("chat"), "permission": session["permission"].as_str(), "kind": session["kind"].as_str().unwrap_or("chat"), "parentSessionId": session["parentSessionId"].as_str(), "failed": session["failed"].as_bool().unwrap_or(false)}),
+            &serde_json::json!({"pinned": session["pinned"].as_bool().unwrap_or(false), "renamed": session["renamed"].as_bool().unwrap_or(false), "renamedByUser": session["renamedByUser"].as_bool().unwrap_or(false), "dotColor": dot_color, "mode": session["mode"].as_str().unwrap_or("chat"), "permission": session["permission"].as_str(), "kind": session["kind"].as_str().unwrap_or("chat"), "parentSessionId": session["parentSessionId"].as_str(), "failed": session["failed"].as_bool().unwrap_or(false), "excludeTaste": session["excludeTaste"].as_bool().unwrap_or(false)}),
         )?;
 
         // Token counts and timing are rolled up from the messages in the same
@@ -702,7 +767,7 @@ impl Database {
             // quadratic in its own length. The cache is per connection and the
             // statement is dropped before the transaction commits.
             let mut save_message = tx
-                .prepare_cached("INSERT INTO messages (id,session_id,ordinal,role,content,created_at,model_id,provider_id,metrics_json,prompt_tokens,completion_tokens,cached_tokens,ttft_ms,total_latency_ms,reasoning,tool_json,generation_seconds,prompt_seconds,generation_rate_estimated,activity_json,hidden,used_prompt_tokens,used_completion_tokens) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23) ON CONFLICT(id) DO UPDATE SET content=excluded.content,model_id=excluded.model_id,provider_id=excluded.provider_id,metrics_json=excluded.metrics_json,prompt_tokens=excluded.prompt_tokens,completion_tokens=excluded.completion_tokens,cached_tokens=excluded.cached_tokens,ttft_ms=excluded.ttft_ms,total_latency_ms=excluded.total_latency_ms,reasoning=excluded.reasoning,tool_json=excluded.tool_json,generation_seconds=excluded.generation_seconds,prompt_seconds=excluded.prompt_seconds,generation_rate_estimated=excluded.generation_rate_estimated,activity_json=excluded.activity_json,hidden=excluded.hidden,used_prompt_tokens=excluded.used_prompt_tokens,used_completion_tokens=excluded.used_completion_tokens")
+                .prepare_cached("INSERT INTO messages (id,session_id,ordinal,role,content,created_at,model_id,provider_id,metrics_json,prompt_tokens,completion_tokens,cached_tokens,ttft_ms,total_latency_ms,reasoning,tool_json,generation_seconds,prompt_seconds,generation_rate_estimated,activity_json,hidden,used_prompt_tokens,used_completion_tokens,forgotten,attachments_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25) ON CONFLICT(id) DO UPDATE SET content=excluded.content,model_id=excluded.model_id,provider_id=excluded.provider_id,metrics_json=excluded.metrics_json,prompt_tokens=excluded.prompt_tokens,completion_tokens=excluded.completion_tokens,cached_tokens=excluded.cached_tokens,ttft_ms=excluded.ttft_ms,total_latency_ms=excluded.total_latency_ms,reasoning=excluded.reasoning,tool_json=excluded.tool_json,generation_seconds=excluded.generation_seconds,prompt_seconds=excluded.prompt_seconds,generation_rate_estimated=excluded.generation_rate_estimated,activity_json=excluded.activity_json,hidden=excluded.hidden,used_prompt_tokens=excluded.used_prompt_tokens,used_completion_tokens=excluded.used_completion_tokens,forgotten=excluded.forgotten,attachments_json=excluded.attachments_json")
                 .map_err(|error| error.to_string())?;
             for (index, message) in messages.iter().enumerate() {
                 let mut metrics = message["metrics"].clone();
@@ -750,8 +815,11 @@ impl Database {
                         json(&stored)
                     })
                     .transpose()?;
+                let message_id = format!("{id}:{index}");
+                let attachments =
+                    attachments::parse_attachments(&message_id, message.get("attachments"));
                 save_message.execute(params![
-                    format!("{id}:{index}"),
+                    message_id.clone(),
                     id,
                     index as i64,
                     message["role"].as_str().unwrap_or("user"),
@@ -778,12 +846,25 @@ impl Database {
                     message["hidden"].as_bool().unwrap_or(false),
                     used_prompt_tokens,
                     used_completion_tokens,
+                    // Stored as 0/1; absent on any message that predates this.
+                    message["forgotten"].as_bool().unwrap_or(false),
+                    // Metadata only; the bytes live in `message_attachments`.
+                    attachments.metadata_json,
                 ]).map_err(|error| error.to_string())?;
+                // After the row exists, because the payload rows reference it.
+                attachments::write_attachments(&tx, &message_id, &attachments)?;
             }
             drop(save_message);
             // A conversation can shrink (a cleared or edited transcript). Rows
             // past the end of the array no longer exist, so remove just those
-            // rather than every row in the session.
+            // rather than every row in the session -- their attachments first,
+            // so no payload is left pointing at a deleted message.
+            tx.execute(
+                "DELETE FROM message_attachments
+                 WHERE message_id IN (SELECT id FROM messages WHERE session_id=?1 AND ordinal >= ?2)",
+                params![id, messages.len() as i64],
+            )
+            .map_err(|error| error.to_string())?;
             tx.execute(
                 "DELETE FROM messages WHERE session_id=?1 AND ordinal >= ?2",
                 params![id, messages.len() as i64],
@@ -1769,11 +1850,193 @@ fn migrate(connection: &mut Connection) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
         tx.commit().map_err(|error| error.to_string())?;
     }
+    // 21: what the OpenAI-compatible endpoint spent.
+    //
+    // Its own table rather than a hidden conversation, and the argument is in
+    // `database/api.rs`: a polling client is a request every few seconds, and the
+    // sidebar's list query would have to learn one more kind to exclude a table that
+    // describes nothing a reader can open. `taste_runs` set the precedent -- a cost
+    // that belongs on the statistics page and nowhere else gets its own rows rather
+    // than a fake conversation.
+    //
+    // `created_at` is the column name every statistics aggregate already filters and
+    // buckets on, so this table joins the report without a second bucket vocabulary.
+    // `provider_id` is `''` for a local model, matching what a local reply already
+    // carries on `messages`.
+    if version < 21 {
+        let tx = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS api_usage (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 created_at TEXT NOT NULL,
+                 key_id TEXT NOT NULL,
+                 requested_model TEXT NOT NULL,
+                 model_id TEXT NOT NULL,
+                 provider_id TEXT NOT NULL DEFAULT '',
+                 prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                 completion_tokens INTEGER NOT NULL DEFAULT 0,
+                 cached_tokens INTEGER,
+                 streamed INTEGER NOT NULL DEFAULT 0,
+                 error TEXT
+             );
+             CREATE INDEX IF NOT EXISTS idx_api_usage_created ON api_usage(created_at);
+             CREATE INDEX IF NOT EXISTS idx_api_usage_key ON api_usage(key_id);",
+        )
+        .map_err(|error| error.to_string())?;
+        tx.execute_batch(&format!("PRAGMA user_version={LATEST_SCHEMA_VERSION};"))
+            .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())?;
+    }
+    // 22: a message the context window no longer carries.
+    //
+    // Kept in the transcript so the user can still read what was said, drawn
+    // dimmed, and skipped when the request is built. Guarded like `hidden`, so a
+    // database that already has the column is a no-op rather than an error.
+    if version < 22 {
+        let tx = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        let present: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name='forgotten'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if present == 0 {
+            tx.execute_batch("ALTER TABLE messages ADD COLUMN forgotten INTEGER;")
+                .map_err(|error| error.to_string())?;
+        }
+        tx.execute_batch(&format!("PRAGMA user_version={LATEST_SCHEMA_VERSION};"))
+            .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())?;
+    }
+    // 23: repair a database whose earlier migration stamp ran ahead of this
+    // column, and keep every model's name after its row is deleted.
+    //
+    // Some databases already carry user_version >= 22 without `forgotten`: an
+    // earlier build stamped the latest version from a migration that ran before
+    // this column was added, so the version guard skipped it. `save_chat_session`
+    // writes `forgotten` on every message, so those databases failed every save
+    // silently -- new transcripts never reached the statistics page. The column
+    // check below is unconditional, and the version is stamped to this migration's
+    // own number rather than the moving latest.
+    if version < 23 {
+        let tx = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        let present: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name='forgotten'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if present == 0 {
+            tx.execute_batch("ALTER TABLE messages ADD COLUMN forgotten INTEGER;")
+                .map_err(|error| error.to_string())?;
+        }
+        tx.pragma_update(None, "user_version", 23)
+            .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())?;
+    }
+    // 24: Tor traffic statistics, one row per UTC minute with bytes reported by
+    // Tor's control-port counters. Its own table for the same reason `api_usage`
+    // is: this belongs to the statistics page and nowhere else. `created_at`
+    // matches every other statistics table so one bucket expression serves all.
+    if version < 24 {
+        let tx = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS tor_traffic (
+                 created_at TEXT PRIMARY KEY,
+                 read_bytes INTEGER NOT NULL DEFAULT 0,
+                 written_bytes INTEGER NOT NULL DEFAULT 0
+             );",
+        )
+        .map_err(|error| error.to_string())?;
+        tx.pragma_update(None, "user_version", 24)
+            .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())?;
+    }
+    // 25: files attached to a user turn, kept with the turn so they are still
+    // in the model's context on later messages. Metadata lives on the message
+    // row as JSON; the bytes live in `message_attachments` keyed by attachment
+    // id, fetched only when a preview or a later request needs them.
+    if version < 25 {
+        let tx = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        let present: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name='attachments_json'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if present == 0 {
+            tx.execute_batch("ALTER TABLE messages ADD COLUMN attachments_json TEXT;")
+                .map_err(|error| error.to_string())?;
+        }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS message_attachments (
+                 id TEXT PRIMARY KEY,
+                 message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                 name TEXT NOT NULL,
+                 mime_type TEXT NOT NULL,
+                 data_base64 TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_message_attachments_message
+                 ON message_attachments(message_id);",
+        )
+        .map_err(|error| error.to_string())?;
+        tx.pragma_update(None, "user_version", 25)
+            .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())?;
+    }
     Ok(())
 }
 
 fn json<T: Serialize>(value: &T) -> Result<String, String> {
     serde_json::to_string(value).map_err(|error| error.to_string())
+}
+
+/// Folds one local model's name into the settings history read by statistics.
+///
+/// Kept outside `local_models` because that table is the model registry, and a
+/// deleted row must leave the registry even though its replies still need a name.
+fn remember_local_model_name(
+    connection: &Connection,
+    id: &str,
+    name: &str,
+) -> Result<(), String> {
+    let raw: Option<String> = connection
+        .query_row(
+            "SELECT value FROM settings WHERE key='local.model_names'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    let mut names: std::collections::BTreeMap<String, String> = raw
+        .as_deref()
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_default();
+    if names.get(id).map(String::as_str) == Some(name) {
+        return Ok(());
+    }
+    names.insert(id.to_string(), name.to_string());
+    let encoded = json(&names)?;
+    connection
+        .execute(
+            "INSERT INTO settings (key,value) VALUES ('local.model_names',?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![encoded],
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 #[cfg(test)]
 mod tests {

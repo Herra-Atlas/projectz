@@ -2,11 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, ChevronRight } from "lucide-react";
-import { SettingRow, SettingsSection, Toggle } from "./SettingsSection";
-import Select from "./Select";
+import { SettingRow, SettingsSection } from "./SettingsSection";
+import { NumberRow, SelectRow, SliderRow, ToggleRow } from "./settings/model/ModelControls";
 import type { Notify } from "../features/notifications/types";
 import { syncArgument, type ArgumentSpec } from "../features/models/arguments";
-import { SCALE_STEPS, scaleToValue, valueToScale } from "../features/models/contextScale";
 import { formatBytes } from "../features/format/bytes";
 import { DEFAULT_CONTEXT, DEFAULT_PARALLEL } from "../features/models/localRuntimeDefaults";
 
@@ -263,7 +262,13 @@ export default function RuntimeSettings({ modelId, maxContext, onChange }: Runti
       // the argument it belongs to, instead of quietly discarding the rest of
       // what was typed -- which is what "custom arguments" would otherwise mean
       // the moment anything else on the page was touched.
-      if (current.custom_args != null) {
+      //
+      // Only a change *other* than the text itself goes through this. When the
+      // change is a new hand-written list, that text is already the truth and has
+      // to replace the stored one wholesale; running it through the sync loop
+      // would instead read the previous value back (there is no flag for
+      // `custom_args`) and overwrite every edit after the first.
+      if (current.custom_args != null && change.custom_args === undefined) {
         let text = current.custom_args;
         for (const [key, value] of Object.entries(change)) {
           const spec = ARGUMENT_FLAGS[key as keyof LocalRuntimeSettings];
@@ -903,202 +908,4 @@ function Figure({ label, value, hint }: { label: string; value: string; hint?: s
  */
 function Group({ title, children }: { title: string; children: React.ReactNode }) {
   return <SettingsSection title={title}>{children}</SettingsSection>;
-}
-
-/**
- * A number field.
- *
- * A slider as well as the input, because a context of 32768 is not something
- * anyone types by hand and the range matters. The input stays because the useful
- * values are not round numbers.
- *
- * `logarithmic` switches the track to the ratio scale in
- * `features/models/contextScale`. Only for the fields whose range spans orders
- * of magnitude -- context does, `parallel` does not, so that one is left linear.
- */
-function NumberRow({
-  label, hint, value, min, max, step, logarithmic = false, onChange,
-}: {
-  label: string;
-  hint: string;
-  value: number;
-  min: number;
-  max: number;
-  step?: number;
-  logarithmic?: boolean;
-  onChange: (value: number) => void;
-}) {
-  // `step` is 1 for a plain number field. The logarithmic track ignores it and
-  // rounds to significant digits instead, because a fixed step is incompatible
-  // with a log scale -- see `contextScale.ts`.
-  const stepSize = step ?? 1;
-
-  return (
-    <SettingRow
-      label={label}
-      description={hint}
-      control={
-        <div className="flex items-center gap-3">
-          {logarithmic ? (
-            // The range input carries positions, not values, so the `aria`
-            // label has to name what the number means rather than the units the
-            // underlying element happens to use.
-            <input
-              type="range"
-              min={0}
-              max={SCALE_STEPS}
-              step={1}
-              value={valueToScale(value, min, max)}
-              onChange={(event) => onChange(scaleToValue(Number(event.target.value), min, max))}
-              aria-label={`${label} slider, ${min.toLocaleString()} to ${max.toLocaleString()}`}
-              aria-valuetext={`${value.toLocaleString()}`}
-              className="h-1 w-28 cursor-pointer appearance-none rounded-full bg-[var(--line)] accent-[var(--accent)]"
-            />
-          ) : (
-            <input
-              type="range"
-              min={min}
-              max={max}
-              step={stepSize}
-              value={value}
-              onChange={(event) => onChange(Number(event.target.value))}
-              aria-label={`${label} slider`}
-              className="h-1 w-28 cursor-pointer appearance-none rounded-full bg-[var(--line)] accent-[var(--accent)]"
-            />
-          )}
-          <input
-            type="number"
-            min={min}
-            max={max}
-            value={value}
-            onChange={(event) => onChange(Math.max(min, Math.min(max, Number(event.target.value) || min)))}
-            aria-label={label}
-            className="h-9 w-24 shrink-0 rounded-md border border-[var(--line)] bg-[var(--rail)] px-2 text-right text-sm tabular-nums text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-          />
-        </div>
-      }
-    />
-  );
-}
-
-/**
- * A slider whose top value is "as many as possible".
- *
- * `auto` is a distinct answer rather than a number, so it is shown as a label
- * rather than stored as 999 -- and it is shown *without* disabling the track.
- * That earlier version greyed the slider out whenever auto was active, which
- * combined with 999 being the default meant the control was unusable until you
- * found the one button that turned auto off. So the track stays live: automatic
- * parks the thumb at the top, and dragging it left off that end is what selects
- * an explicit count. Leaving it alone changes nothing; touching it opts you out.
- */
-function SliderRow({
-  label, hint, value, min, max, onChange, onAuto, autoActive,
-}: {
-  label: string;
-  hint: string;
-  value: number;
-  min: number;
-  max: number;
-  onChange: (value: number) => void;
-  onAuto: () => void;
-  autoActive: boolean;
-}) {
-  return (
-    <SettingRow
-      label={label}
-      description={hint}
-      control={
-        <div className="flex items-center gap-3">
-          {/**
-            Never disabled, and that is the whole point of this control.
-          */}
-          <input
-            type="range"
-            min={min}
-            max={max}
-            // Auto parks the thumb at the far right rather than at a magic
-            // number off the end of the track, so "as many as fit" reads as the
-            // top of the range rather than as an error state. Dragging left off
-            // that end is what switches to an explicit count -- so the way out
-            // of automatic is the track itself, not a button you have to find.
-            value={autoActive ? max : value}
-            onChange={(event) => onChange(Number(event.target.value))}
-            aria-label={label}
-            aria-valuetext={autoActive ? "Automatic" : `${value} layers`}
-            className="h-1 w-28 cursor-pointer appearance-none rounded-full bg-[var(--line)] accent-[var(--accent)]"
-          />
-          <button
-            type="button"
-            onClick={onAuto}
-            aria-pressed={autoActive}
-            title={autoActive ? "Automatic — click to set a number" : "Let llama.cpp decide"}
-            className={`h-9 w-[4.5rem] shrink-0 rounded-md border px-1.5 text-xs tabular-nums transition-colors ${autoActive
-              ? "border-[var(--accent)] text-[var(--accent)]"
-              : "border-[var(--line)] text-[var(--muted)] hover:bg-[var(--raised)] hover:text-[var(--text)]"}`}
-          >
-            {autoActive ? "Auto" : value}
-          </button>
-        </div>
-      }
-    />
-  );
-}
-
-/**
- * An on/off switch, on the shared `Toggle` every other settings page uses.
- *
- * `triState` distinguishes "explicitly off" from "not set", because for these
- * settings those are different things and only one of them is a choice the user
- * made -- see the note on `LocalRuntimeSettings`. Without it a control cannot
- * express the default it is overriding.
- */
-function ToggleRow({
-  label, hint, checked, onChange, triState = false,
-}: {
-  label: string;
-  hint: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  triState?: boolean;
-}) {
-  return (
-    <SettingRow
-      label={label}
-      description={hint}
-      control={
-        <div className="flex items-center gap-2">
-          {triState && <span className="text-xs text-[var(--quiet)]">Default</span>}
-          <Toggle checked={checked} onChange={onChange} label={label} />
-        </div>
-      }
-    />
-  );
-}
-
-function SelectRow({
-  label, hint, value, options, onChange,
-}: {
-  label: string;
-  hint?: string;
-  value: string;
-  options: { value: string; label: string; hint?: string }[];
-  onChange: (value: string) => void;
-}) {
-  return (
-    <SettingRow
-      label={label}
-      description={hint}
-      control={
-        <Select
-          value={value}
-          options={options}
-          onChange={onChange}
-          label={label}
-          size="sm"
-          className="w-32 shrink-0"
-        />
-      }
-    />
-  );
 }

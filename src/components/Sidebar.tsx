@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChartNoAxesColumn, ChartSpline, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Database, LoaderCircle, MessageSquareText, MoreHorizontal, Pin, Pencil, Send, Settings2, Trash2, X } from "lucide-react";
+import { ChartNoAxesColumn, ChartSpline, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Database, EyeOff, LoaderCircle, MessageSquareText, MoreHorizontal, Pin, Pencil, Send, Settings2, Trash2, X } from "lucide-react";
 import type { ChatSessionHeader, SessionActivity, SessionRunStatus } from "../features/chat/types";
 import { SESSION_DOT_COLORS, SESSION_DOT_DEFAULT, SESSION_DOT_DONE, SESSION_DOT_ERROR } from "../features/chat/types";
 import ProjectZCrown from "./ProjectZCrown";
@@ -62,6 +62,13 @@ type SidebarProps = {
   onDeleteSession: (id: string) => void;
   onRenameSession: (id: string, title: string) => void;
   onSetDotColor: (id: string, dotColor?: string) => void;
+  /**
+   * Add or remove a conversation from what the taste learner reads.
+   *
+   * Named for the outcome rather than the flag: turning it on is "exclude this
+   * conversation from taste", which is the sentence on the menu item.
+   */
+  onSetTasteExcluded: (id: string, excluded: boolean) => void;
   onTogglePinned: (id: string) => void;
   /**
    * Open the read-only overview for a conversation.
@@ -119,6 +126,7 @@ export default memo(function Sidebar({
   onDeleteSession,
   onRenameSession,
   onSetDotColor,
+  onSetTasteExcluded,
   onTogglePinned,
   onOpenOverview,
   onSettings,
@@ -321,7 +329,11 @@ export default memo(function Sidebar({
           <button type="button" onClick={() => setRenamingId(null)} className="grid size-7 place-items-center rounded hover:bg-[var(--page)]" aria-label="Cancel rename"><X size={14} /></button>
         </form> : <button type="button" onClick={() => { onSelectSession(session.id); onViewChange("chat"); }} className="flex min-h-9 min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left text-[13px]" title={session.title}>
           {session.pinned ? <Pin size={14} className="shrink-0 text-[var(--accent)]" /> : <span aria-hidden="true" title={status === "searching" ? "Searching the web" : isLive ? "Streaming response" : status === "done" ? "Response ready" : status === "error" ? "Response failed" : "Conversation"} className="grid size-4 shrink-0 place-items-center"><span className="inline-flex size-1.5 rounded-full border" style={{ borderColor: dot, backgroundColor: dotFilled ? dot : "transparent" }} /></span>}
-          <span className="truncate">{session.title}</span>
+          <span className={`truncate ${session.excludeTaste ? "text-[var(--quiet)]" : ""}`}>{session.title}</span>
+          {/* The mark, not just the dimmed title: a colour alone is easy to miss
+              and impossible to explain, and the tooltip is where the reason
+              lives. Only shown when excluded, so an ordinary row is unchanged. */}
+          {session.excludeTaste && <EyeOff size={12} className="shrink-0 text-[var(--quiet)]" aria-hidden="true" />}
         </button>}
         <div className="relative shrink-0">
           {isLive && !menuOpen ? <>
@@ -351,6 +363,10 @@ export default memo(function Sidebar({
               </div>}
             </div>
             <div className="my-1 border-t border-[var(--line)]" />
+            {/* Sits above Delete because it is the last thing before parting
+                with a conversation, and the two are the only destructive-looking
+                rows. A toggle, not a one-way switch: excluding is reversible. */}
+            <button type="button" onClick={() => { onSetTasteExcluded(session.id, !session.excludeTaste); closeMenu(); }} aria-checked={Boolean(session.excludeTaste)} role="menuitemcheckbox" title={session.excludeTaste ? "Taste may learn from this chat again" : "Keep this chat's text out of the taste learner and its model"} className="flex min-h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-xs text-[var(--text)] hover:bg-[var(--raised)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]"><EyeOff size={14} className="text-[var(--muted)]" /><span className="truncate">{session.excludeTaste ? "Include in Taste" : "Exclude from Taste"}</span>{session.excludeTaste && <Check size={13} className="ml-auto shrink-0 text-[var(--accent)]" />}</button>
             <button type="button" onClick={() => { onDeleteSession(session.id); closeMenu(); }} className="flex min-h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-xs text-[var(--danger)] hover:bg-[var(--raised)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]"><Trash2 size={14} />Delete</button>
           </div>, document.body)}
         </div>

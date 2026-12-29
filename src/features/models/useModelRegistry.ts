@@ -29,16 +29,19 @@ export function useModelRegistry(refreshKey: number) {
     catch { return []; }
   });
   const [localModels, setLocalModels] = useState<LocalModel[]>([]);
+  const [localNameHistory, setLocalNameHistory] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let mounted = true;
     Promise.all([
       invoke<Endpoint[]>("ai_list_endpoints"),
       invoke<LocalModel[]>("local_models_list"),
-    ]).then(([providers, local]) => {
+      invoke<Record<string, string>>("local_model_name_history"),
+    ]).then(([providers, local, names]) => {
       if (!mounted) return;
       setEndpoints(providers);
       setLocalModels(local);
+      setLocalNameHistory(names);
       localStorage.setItem(MODELS_CACHE_KEY, JSON.stringify(providers));
     }).catch(() => undefined);
     return () => { mounted = false; };
@@ -52,5 +55,5 @@ export function useModelRegistry(refreshKey: number) {
     .map((endpoint) => ({ endpoint, models: endpoint.models })),
   [endpoints]);
 
-  return { endpoints, localModels, groups };
+  return { endpoints, localModels, groups, localNameHistory };
 }

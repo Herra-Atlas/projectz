@@ -1,27 +1,28 @@
 import { ChartNoAxesColumn, MessageSquareText, Timer } from "lucide-react";
 import { formatTokens, type SessionStats } from "../../../features/chat/sessionStats";
 import { formatDuration } from "../../../features/chat/duration";
+import { modelLabelFromId, type ModelNames } from "../../../features/statistics/modelLabels";
 import { ElapsedStat } from "../ElapsedStat";
 import { Group, Stat, StatGrid } from "../StatGroup";
 
 /** Opening view: the one figure worth reading at a glance, then the shape of
     the exchange. Detail is a tab away so this stays short. */
-export default function OverviewTab({ stats }: { stats: SessionStats }) {
-  const rate = stats.aggregateTokensPerSecond;
-  const rateLabel = rate > 0 ? rate.toFixed(1) : "—";
+export default function OverviewTab({ stats, names }: { stats: SessionStats; names: ModelNames }) {
+  const speed = stats.averageTokensPerSecond;
+  const singleModel = stats.models.length === 1 ? modelLabelFromId(stats.models[0], names) : null;
 
   return (
     <>
       <Group icon={<ChartNoAxesColumn size={13} />} title="Performance">
-        {/* Average speed leads because it is the figure that changes with the
-            model or the hardware, so it earns the largest size on the tab. */}
-        <div className="flex items-baseline gap-3">
-          <p className="text-3xl font-medium tabular-nums tracking-tight text-[var(--text)]">{rateLabel}</p>
-          <p className="text-xs text-[var(--quiet)]">
-            {rate > 0 ? "tokens per second, averaged across replies" : "no timing reported for this conversation"}
-          </p>
-        </div>
+        {/* The same Stat shape as the other performance figures. The speed used
+            to be a large banner laid out on its own, which made it compete with
+            the tab's other numbers instead of sitting beside them. */}
         <StatGrid>
+          <Stat
+            label="Generation speed"
+            value={speed != null ? `${speed.toFixed(1)} tok/s` : "—"}
+            hint={speed != null ? "average across replies" : "no timing reported"}
+          />
           <Stat
             label="Prompt speed"
             value={stats.averagePromptTokensPerSecond != null ? `${stats.averagePromptTokensPerSecond.toFixed(1)} tok/s` : "—"}
@@ -80,7 +81,7 @@ export default function OverviewTab({ stats }: { stats: SessionStats }) {
           <Stat
             label="Models"
             value={String(stats.models.length)}
-            hint={stats.models.length > 0 ? (stats.models.length === 1 ? stats.models[0] : `${stats.models.length} used`) : "none recorded"}
+            hint={stats.models.length > 0 ? (singleModel ?? `${stats.models.length} used`) : "none recorded"}
           />
         </StatGrid>
       </Group>

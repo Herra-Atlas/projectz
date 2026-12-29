@@ -443,7 +443,7 @@ pub const RESERVED_ARGUMENTS: [&str; 4] = ["--model", "--alias", "--host", "--po
 /// arrived at `llama-server` as `C:Modelsdraft.gguf`. A backslash now escapes
 /// only a character it could not otherwise be: the active quote, another
 /// backslash, or (outside quotes) whitespace. Every other one is kept verbatim.
-fn split_arguments(text: &str) -> Vec<String> {
+pub(crate) fn split_arguments(text: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;

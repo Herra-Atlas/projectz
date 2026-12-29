@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import PreviewNote from "./PreviewNote";
+import { useElementSize } from "./useElementSize";
 import { useFileBytes, type PreviewProps } from "./useFileBytes";
 
 /**
@@ -15,7 +16,11 @@ type PdfPage = {
   render: (options: {
     canvasContext: CanvasRenderingContext2D;
     viewport: unknown;
-  }) => { promise: Promise<void> };
+  }) => {
+    promise: Promise<void>;
+    /** Aborts a rasterisation that is still in flight. */
+    cancel: () => void;
+  };
 };
 type PdfDocument = { numPages: number; getPage: (page: number) => Promise<PdfPage> };
 
@@ -66,18 +71,25 @@ function loadPdfjs() {
  *
  * The page is scaled to the panel's width and re-rendered when the panel is
  * resized, so the text is never a fixed size that is too small to read or too
- * large to fit.
+ * large to fit. The width is measured with a ResizeObserver on the stage rather
+ * than a `window` resize listener: the panel's drag handle changes its width
+ * without firing a window event, which is why a previously resized panel only
+ * took effect after closing and reopening the file.
+ *
+ * A redraw waits briefly for the width to settle. A panel drag produces a new
+ * width every frame, and rasterising a page for each intermediate one would
+ * spend the whole drag drawing pages nobody sees -- and each in-flight render is
+ * cancelled when a newer one replaces it.
  */
 export default function PdfPreview({ path, skill = null }: PreviewProps) {
   const { data, error } = useFileBytes(path, skill);
+  const [stage, size] = useElementSize<HTMLDivElement>(120);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const documentRef = useRef<PdfDocument | null>(null);
   const taskRef = useRef<PdfLoadingTask | null>(null);
   const [pages, setPages] = useState(0);
   const [page, setPage] = useState(1);
   const [failure, setFailure] = useState<string | null>(null);
-  /** Bumped on resize, so the current page is drawn again at the new width. */
-  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     if (!data) return;
@@ -116,46 +128,40 @@ export default function PdfPreview({ path, skill = null }: PreviewProps) {
   }, [data]);
 
   useEffect(() => {
-    let frame = 0;
-    const onResize = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => setRevision((value) => value + 1));
-    };
-    window.addEventListener("resize", onResize);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("resize", onResize);
-    };
-  }, []);
-
-  useEffect(() => {
     const document_ = documentRef.current;
     const canvas = canvasRef.current;
-    if (!document_ || !canvas || page < 1 || page > document_.numPages) return;
+    if (!document_ || !canvas || page < 1 || page > document_.numPages || size.width <= 0) return;
     let active = true;
+    let rendering: { promise: Promise<void>; cancel: () => void } | null = null;
 
     void (async () => {
       try {
         const rendered = await document_.getPage(page);
         if (!active) return;
         const base = rendered.getViewport({ scale: 1 });
-        const available = Math.min(canvas.parentElement?.clientWidth ?? MAX_WIDTH, MAX_WIDTH) - 32;
+        // The observer's content box is already inside the stage's padding.
+        const available = Math.min(size.width, MAX_WIDTH);
         const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, available / base.width));
         const viewport = rendered.getViewport({ scale });
         canvas.width = Math.floor(viewport.width);
         canvas.height = Math.floor(viewport.height);
         const context = canvas.getContext("2d");
         if (!context) return;
-        await rendered.render({ canvasContext: context, viewport }).promise;
+        rendering = rendered.render({ canvasContext: context, viewport });
+        await rendering.promise;
+        rendering = null;
       } catch (reason) {
+        // A cancelled render rejects; an inactive effect is a newer width or
+        // page replacing this one, which is not a failure to report.
         if (active) setFailure(reason instanceof Error ? reason.message : String(reason));
       }
     })();
 
     return () => {
       active = false;
+      rendering?.cancel();
     };
-  }, [page, pages, data, revision]);
+  }, [page, pages, data, size.width]);
 
   if (error) return <PreviewNote tone="error">{error}</PreviewNote>;
   if (failure) return <PreviewNote tone="error">Could not open this PDF: {failure}</PreviewNote>;
@@ -186,7 +192,7 @@ export default function PdfPreview({ path, skill = null }: PreviewProps) {
           <ChevronRight size={14} />
         </button>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto bg-[var(--rail)] p-4">
+      <div ref={stage} className="min-h-0 flex-1 overflow-auto bg-[var(--rail)] p-4">
         <canvas ref={canvasRef} className="mx-auto block bg-white shadow-sm" aria-label={`Page ${page} of ${path}`} />
       </div>
     </div>

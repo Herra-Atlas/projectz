@@ -1,3 +1,4 @@
+import { SlidersHorizontal } from "lucide-react";
 import { SettingsPageTitle, SettingRow, SettingsSection } from "../../SettingsSection";
 import SingleModelPicker from "../../ModelSelectionPicker";
 import TitleModelPicker from "../../TitleModelPicker";
@@ -16,7 +17,7 @@ import { NumberInput, ReasoningSegmented, type ModelPageProps } from "./shared";
  * looking" — and keeping it beside the picker that opens a conversation means
  * both answers to "what do new things use" sit under one heading.
  */
-export default function MainPage({ preferences, onChange, groups, localModels }: ModelPageProps) {
+export default function MainPage({ preferences, onChange, groups, localModels, onOpenToolLimits }: ModelPageProps) {
   const set = (field: Partial<Preferences>) => onChange({ ...preferences, ...field });
   return (
     <div>
@@ -104,6 +105,25 @@ export default function MainPage({ preferences, onChange, groups, localModels }:
               label="Step limit in tool rounds"
               onChange={(mainSteps) => set({ mainSteps })}
             />
+          }
+        />
+        {/* A sub page rather than four number fields inline: the caps are a
+            related set, and burying them here would make the one setting most
+            people touch (the step limit) harder to find. */}
+        <SettingRow
+          anchor="mainModel.toolLimits"
+          label="Tool limits"
+          description="How much of a file read, a command's output and other tool results the model may receive."
+          control={
+            <button
+              type="button"
+              onClick={onOpenToolLimits}
+              disabled={!onOpenToolLimits}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--panel)] px-3 text-[13px] font-medium text-[var(--text)] transition-colors hover:border-[var(--line-strong)] hover:bg-[var(--raised)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-40"
+            >
+              <SlidersHorizontal size={14} />
+              Edit tool limits
+            </button>
           }
         />
       </SettingsSection>

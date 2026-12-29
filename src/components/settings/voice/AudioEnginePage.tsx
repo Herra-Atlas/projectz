@@ -49,6 +49,13 @@ export function AudioEnginePage({ notify }: { notify: Notify }) {
 
   const audiocpp = builtin("audiocpp");
   const installed = audiocpp?.installed === true;
+  // The catalog is newest-first, and each row knows whether that exact build is
+  // installed -- so "the newest row is not the installed one" is exactly "an
+  // update exists". Read from the list the page already loaded rather than a
+  // second check, so the button and the row always agree.
+  const latest = engine.catalog[0];
+  const updatable = installed && latest !== undefined && !latest.installed;
+  const percent = engine.progress === null ? null : Math.round(engine.progress * 100);
 
   return (
     <article>
@@ -69,7 +76,9 @@ export function AudioEnginePage({ notify }: { notify: Notify }) {
             {audiocpp === undefined ? (
               <span className="inline-block h-3 w-40 animate-pulse rounded bg-[var(--raised)]" />
             ) : installed ? (
-              `${audiocpp.version} · ${audiocpp.assets === 1 ? "1 model" : `${audiocpp.assets} models`}`
+              `${audiocpp.version} · ${audiocpp.assets === 1 ? "1 model" : `${audiocpp.assets} models`}${
+                updatable ? ` · ${latest!.version} available` : ""
+              }`
             ) : (
               "Engine not installed · Vulkan"
             )}
@@ -86,6 +95,22 @@ export function AudioEnginePage({ notify }: { notify: Notify }) {
             className="inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-md border border-[var(--line)] px-2.5 text-[12px] text-[var(--text)] transition-colors hover:border-[var(--line-strong)] hover:bg-[var(--raised)] disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
           >
             <span>{releasesOpen ? "Hide releases" : "Choose release"}</span>
+          </button>
+        )}
+        {updatable && (
+          <button
+            type="button"
+            onClick={engine.updateEngine}
+            disabled={engine.installing !== null}
+            className="inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 text-[12px] font-medium text-[var(--accent-ink)] transition-opacity hover:opacity-90 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+          >
+            <span>
+              {engine.installing === "audiocpp-update"
+                ? percent === null
+                  ? "Updating"
+                  : `${percent}%`
+                : `Update to ${latest!.version}`}
+            </span>
           </button>
         )}
         {installed && (

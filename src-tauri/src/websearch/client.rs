@@ -1,7 +1,6 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use kestrelsearch::{KestrelClient, SearchOptions};
-use tokio::sync::OnceCell;
 
 use super::context::{fetch_options, format_search_context};
 use super::rank;
@@ -33,7 +32,46 @@ const SEARCH_BUDGET_SECS: u64 = 15;
 const SEARCH_CONCURRENCY: usize = 8;
 const SEARCH_MIN_RESULTS: usize = 15;
 
-static CLIENT: OnceCell<Result<Arc<KestrelClient>, String>> = OnceCell::const_new();
+/// The search client, rebuilt when the Tor route for web tools changes.
+///
+/// `KestrelClient` builds its own reqwest/primp pools and takes no proxy option,
+/// so the build runs inside `with_proxy_env`, which points the standard proxy
+/// variables at Tor for the length of the build only. The cache is keyed by the
+/// proxy URL in effect, so changing the policy leaves the old pool behind and
+/// builds a fresh one for the new route rather than reusing a direct client.
+struct ClientCache {
+    key: Option<String>,
+    client: Result<Arc<KestrelClient>, String>,
+}
+
+static CLIENT: OnceLock<Mutex<Option<ClientCache>>> = OnceLock::new();
+
+/// The one shared Kestrel client for search and page fetch.
+///
+/// Shared between `search_web` and `web_fetch` so both follow the same Tor
+/// policy and reuse the same connection pools and parser capacity.
+pub fn shared_client() -> Result<Arc<KestrelClient>, String> {
+    let key = crate::network::client::proxy_url(crate::network::Scope::Web);
+    let mut cache = CLIENT
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(current) = cache.as_ref() {
+        if current.key == key {
+            return current.client.clone();
+        }
+    }
+    let built = crate::network::client::with_proxy_env(crate::network::Scope::Web, || {
+        KestrelClient::with_parser_capacity(2)
+            .map(Arc::new)
+            .map_err(|error| error.to_string())
+    });
+    *cache = Some(ClientCache {
+        key,
+        client: built.clone(),
+    });
+    built
+}
 
 pub struct WebSearchClient;
 
@@ -55,15 +93,7 @@ impl WebSearchClient {
         }
         let query = query.chars().take(MAX_QUERY_CHARS).collect::<String>();
         let search_query = query.clone();
-        let client = CLIENT
-            .get_or_init(|| async {
-                KestrelClient::with_parser_capacity(2)
-                    .map(Arc::new)
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            .as_ref()
-            .map_err(Clone::clone)?;
+        let client = shared_client()?;
 
         let options = SearchOptions {
             search_budget: Some(std::time::Duration::from_secs(SEARCH_BUDGET_SECS)),

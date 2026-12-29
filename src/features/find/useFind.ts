@@ -261,15 +261,51 @@ export function useFind(): FindController {
   // A search never outlives the bar: the dim and the paint are removed with it.
   useEffect(() => clearHighlights, []);
 
-  // Which surface a press landed in, so Ctrl+F searches that one instead of
-  // every visible scope -- the chat and the right panel are on screen together
-  // whenever the panel is open. See `workingScope` in `scopes.ts`.
+  // Mirrored so the press listener can re-scan without being re-bound on every
+  // keystroke (which would drop presses during a fast click).
+  const scanRef = useRef(scan);
+  scanRef.current = scan;
+
+  /**
+   * Which surface a press landed in, so Ctrl+F searches that one instead of
+   * every visible scope -- the chat and the right panel are on screen together
+   * whenever the panel is open. See `workingScope` in `scopes.ts`.
+   *
+   * A press while the bar is already open re-scans after the DOM has settled:
+   * switching the dock to Files, clicking a file's row, or moving back to the
+   * conversation changes where the matches live, and leaving the old scope's
+   * count on screen would answer a question the user has moved away from.
+   */
   useEffect(() => {
-    const onPointerDown = (event: PointerEvent) => rememberPressedScope(event.target);
+    let timer: number | undefined;
+    const rescan = () => {
+      window.clearTimeout(timer);
+      // Long enough for the clicked tab or row to paint, short enough to feel
+      // like part of the click.
+      timer = window.setTimeout(() => {
+        if (openRef.current) scanRef.current(false);
+      }, 80);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      rememberPressedScope(event.target);
+      rescan();
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      // The bar's own field is not a surface to search.
+      if (target instanceof Element && target.closest("[data-find-ui]")) return;
+      rememberPressedScope(target);
+      rescan();
+    };
     // Capture, because a surface may stop propagation of its own presses (the
     // file tree's rows and menus do) without meaning to hide where it is.
     window.addEventListener("pointerdown", onPointerDown, true);
-    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("focusin", onFocusIn, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("focusin", onFocusIn, true);
+      window.clearTimeout(timer);
+    };
   }, []);
 
   return {

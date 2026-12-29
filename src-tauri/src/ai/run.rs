@@ -212,7 +212,19 @@ fn conversation(spec: &PromptRun) -> Vec<serde_json::Value> {
     if spec.stored_messages.is_empty() {
         spec.messages
             .iter()
-            .map(|message| json!({ "role": message.role, "content": message.content }))
+            .map(|message| {
+                let mut value = json!({ "role": message.role, "content": message.content });
+                if let Some(calls) = &message.tool_calls {
+                    value["tool_calls"] = calls.clone();
+                }
+                if let Some(id) = &message.tool_call_id {
+                    value["tool_call_id"] = json!(id);
+                }
+                if !message.attachments.is_empty() {
+                    value["attachments"] = json!(message.attachments);
+                }
+                value
+            })
             .collect()
     } else {
         spec.stored_messages.clone()
@@ -315,10 +327,12 @@ mod tests {
                 ChatMessage {
                     role: "user".into(),
                     content: "one".into(),
+                    ..Default::default()
                 },
                 ChatMessage {
                     role: "assistant".into(),
                     content: "two".into(),
+                    ..Default::default()
                 },
             ],
             stored_messages: Vec::new(),

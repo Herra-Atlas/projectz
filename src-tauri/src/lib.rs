@@ -1,4 +1,5 @@
 mod ai;
+mod api;
 mod app_paths;
 mod audio;
 mod child;
@@ -6,10 +7,13 @@ mod commands;
 mod database;
 mod documents;
 mod downloads;
+mod endpoint;
+mod engine_updates;
 mod jobs;
 mod keybinds;
 mod mcp;
 mod messaging;
+mod network;
 mod panel;
 mod skills;
 mod system;
@@ -63,13 +67,31 @@ fn show_main(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Init logging — visible in `npm run tauri dev` terminal
+    //
+    // **The layer is what makes a certificate failure visible.** `rustls-acme`
+    // reports an order's progress and its refusals through the `log` crate, and this
+    // app's subscriber is `tracing`. Without the bridge every reason a certificate
+    // was refused -- a name that does not resolve, a port that is closed, a rate
+    // limit -- went to a logger that does not exist, and the only thing left to see
+    // was a browser's ERR_SSL_PROTOCOL_ERROR.
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("projectz=debug,info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(true)
-        .with_writer(std::io::stderr)
-        .try_init();
+    {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        use tracing_subscriber::util::SubscriberInitExt as _;
+        let _ = tracing_subscriber::registry()
+            .with(filter)
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_target(true)
+                    .with_writer(std::io::stderr),
+            )
+            .with(crate::endpoint::tls::ErrorLayer)
+            .try_init();
+    }
+    // And the `log` facade itself has to reach `tracing`, or the ACME client's own
+    // records never become tracing events for the layer above to see.
+    let _ = tracing_log::LogTracer::init();
     tracing::info!("Rust logging initialized");
 
     // A panic is logged rather than left to the default hook, because the interesting
@@ -110,6 +132,22 @@ pub fn run() {
                     .map_err(std::io::Error::other)?,
             );
             app.manage(std::sync::Arc::clone(&database));
+            // The network policy has to be live before anything can build an
+            // HTTP client, which includes the provider refresh the frontend
+            // triggers during startup. Reading it here (rather than waiting for
+            // the Tor settings page) is what makes a saved policy effective from
+            // the first request after launch.
+            let tor_settings = network::settings::load(&database);
+            // The Tor traffic sampler persists minute buckets into the same
+            // database; attach the handle before any process can start.
+            network::traffic::attach(std::sync::Arc::clone(&database));
+            if tor_settings.enabled && network::tor::is_installed() {
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = network::tor::start().await {
+                        tracing::warn!("Tor did not start: {error}");
+                    }
+                });
+            }
             // A wake word that was listening when the app closed is listening
             // when it opens: the switch is a setting, and a setting that has to
             // be re-armed by hand every launch reads as broken.
@@ -156,6 +194,30 @@ pub fn run() {
             );
             app.manage(std::sync::Arc::clone(&messaging));
             messaging.start();
+            // The custom endpoint, and the OpenAI-compatible API mounted on it.
+            //
+            // **The endpoint owns the socket; the API supplies routes.** Installed in
+            // that order because the API's `mount` asks the endpoint to open the door,
+            // and an order that opened it first would serve nothing for the moment
+            // between the two.
+            let endpoint = endpoint::Endpoint::new(
+                app.handle().clone(),
+                std::sync::Arc::clone(&database),
+            );
+            endpoint::install(&endpoint);
+            app.manage(std::sync::Arc::clone(&endpoint));
+            let api = api::Api::new(
+                app.handle().clone(),
+                runtime.clone(),
+                std::sync::Arc::clone(&database),
+            );
+            app.manage(std::sync::Arc::clone(&api));
+            // Mounted before either loop starts, and before the window exists: a
+            // client that is already configured may call the moment the socket comes
+            // up, and a route table installed a frame later would answer 404 for a
+            // path that exists.
+            api.mount();
+            endpoint.start();
             // The Files panel's watcher. It points itself at whatever folder the
             // tools are working in, and re-checks each turn of its loop, so a
             // workspace opened after setup is picked up without a hook here.
@@ -226,6 +288,7 @@ pub fn run() {
                     "quit" => {
                         if let Some(runtime) = app.try_state::<ai::runtime::AiRuntime>() {
                             runtime.local_models().unload();
+                            runtime.strata().quit();
                         }
                         // The tray's Quit bypasses `CloseRequested`, so the
                         // window's own close handler never runs. Writing here
@@ -282,7 +345,7 @@ pub fn run() {
             commands::ai_cancel_chat,
             ai::subagent::commands::ai_subagent_send,
             commands::ai_compact_session,
-            commands::ai_recap_messages,
+            commands::ai_tool_history_messages,
             commands::ai_set_run_permission,
             commands::ai_skip_local_reasoning,
             commands::ai_answer_approval,
@@ -292,6 +355,10 @@ pub fn run() {
             commands::messaging_save_settings,
             commands::messaging_set_enabled,
             commands::messaging_save_channel,
+            commands::api_status,
+            commands::api_save,
+            commands::endpoint_status,
+            commands::endpoint_save,
             commands::taste_status,
             commands::taste_save_settings,
             commands::taste_run_now,
@@ -348,6 +415,7 @@ pub fn run() {
             commands::mcp_save,
             commands::mcp_delete,
             commands::read_chat_attachment,
+            commands::read_message_attachment,
             commands::extract_document_attachment,
             commands::ai_list_endpoints,
             commands::provider_favicon,
@@ -366,6 +434,7 @@ pub fn run() {
             commands::local_engines_custom_install,
             commands::local_model_engine_set,
             commands::local_models_list,
+            commands::local_model_name_history,
             commands::local_models_add,
             commands::local_models_add_many,
             commands::local_models_remove,
@@ -381,6 +450,26 @@ pub fn run() {
             commands::local_model_logs,
             commands::local_model_load,
             commands::local_model_unload,
+            // The second local runtime. Each command is explicit: nothing here
+            // runs at startup, and a server this app did not start is never
+            // stopped by any of them.
+            ai::local::strata::commands::strata_status,
+            ai::local::strata::commands::strata_models,
+            ai::local::strata::commands::strata_model_add,
+            ai::local::strata::commands::strata_model_remove,
+            ai::local::strata::commands::strata_model_select,
+            ai::local::strata::commands::strata_model_rename,
+            ai::local::strata::commands::strata_settings,
+            ai::local::strata::commands::strata_settings_save,
+            ai::local::strata::commands::strata_launch,
+            ai::local::strata::commands::strata_stop,
+            ai::local::strata::commands::strata_logs,
+            ai::local::strata::commands::strata_install_status,
+            ai::local::strata::commands::strata_install,
+            ai::local::strata::commands::strata_restart_app,
+            ai::local::strata::commands::strata_update_check,
+            ai::local::strata::commands::strata_update,
+            ai::local::strata::commands::strata_model_files,
             panel::fs::panel_fs_list,
             panel::fs::panel_search_paths,
             panel::fs::panel_read_preview,
@@ -471,6 +560,7 @@ pub fn run() {
             audio::wake::commands::wake_remove_model,
             audio::wake::commands::wake_logs,
             audio::audiocpp::commands::audio_status,
+            audio::audiocpp::commands::audio_model_hint,
             audio::audiocpp::commands::audio_start,
             audio::audiocpp::commands::audio_stop,
             audio::audiocpp::commands::audio_logs,
@@ -480,7 +570,13 @@ pub fn run() {
             audio::engines::commands::audio_engines,
             audio::engines::commands::audio_engines_builtin,
             audio::engines::commands::audio_engines_install,
+            audio::engines::commands::audio_engine_update,
             audio::engines::commands::audio_builtin_install,
+            network::commands::tor_status,
+            network::commands::tor_save,
+            network::commands::tor_install,
+            network::commands::tor_usage_report,
+            engine_updates::engine_update_check,
             audio::engines::commands::audio_builtin_uninstall,
         ])
         .build(tauri::generate_context!())
@@ -489,6 +585,11 @@ pub fn run() {
             if matches!(event, RunEvent::Exit) {
                 if let Some(runtime) = app.try_state::<ai::runtime::AiRuntime>() {
                     runtime.local_models().unload();
+                    // Strata: a launch this app started is stopped with its own
+                    // `launch --stop` and swept by `runtime cleanup`, so no
+                    // engine or Python control process is left holding RAM. A
+                    // server the user started in Strata's app is never touched.
+                    runtime.strata().quit();
                 }
                 // The audio.cpp server dies with the app, the way the
                 // llama-server does -- an explicit stop, because the held
@@ -499,6 +600,10 @@ pub fn run() {
                 // is stopped the same way: a static is never dropped, and a child
                 // left behind would keep both the port and the weights.
                 audio::stt::resident::stop();
+                // Tor is a static-held child like the audio servers: its
+                // `kill_on_drop` never runs for a static, so stop it explicitly
+                // rather than leave a relay process behind after quit.
+                tauri::async_runtime::block_on(network::tor::stop());
                 // A final write for every exit path that reaches here without
                 // passing through the tray menu -- a normal quit, or a window
                 // closed by the OS at session end.

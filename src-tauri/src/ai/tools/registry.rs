@@ -563,8 +563,8 @@ impl ToolRegistry {
         };
         match outcome {
             Ok(text) if uncapped => Ok(text),
-            Ok(text) => Ok(output::truncate(text)),
-            Err(error) => Err(output::truncate(format!("{name} failed: {error}"))),
+            Ok(text) => Ok(output::truncate_for(name, text)),
+            Err(error) => Err(output::truncate_for(name, format!("{name} failed: {error}"))),
         }
     }
 }

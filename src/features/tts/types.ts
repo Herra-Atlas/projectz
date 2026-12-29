@@ -25,6 +25,13 @@ export type VoiceEntry = {
   /** `piper`, `audiocpp` or `llamacpp` — the engine a path resolves to. */
   engine: string;
   /**
+   * Whether the installed engine can actually run this voice.
+   *
+   * False for an audio.cpp package whose family no installed engine names yet:
+   * it is listed so the download is visible, but it cannot be chosen.
+   */
+  usable: boolean;
+  /**
    * Whether it can speak now without a cold start.
    *
    * Piper is always true; the two servers are true while they are up. A speech

@@ -95,6 +95,9 @@ export function SpeechSynthesisList({
   }, [refresh]);
 
   const choose = async (voice: VoiceEntry) => {
+    // A voice whose family the engine does not know would only fail at speak
+    // time; the row is disabled, and this is the guard behind that.
+    if (!voice.usable) return;
     if (settings === null) return;
     if (settings.voice === voice.id) return;
     const previous = settings;
@@ -352,15 +355,16 @@ function VoiceList({
   return (
     <div className="mb-3 ml-[2.75rem] border-l border-[var(--line)] py-1 pl-3" {...{ [ANCHOR_ATTRIBUTE]: anchor }}>
       {voices.map((voice) => {
-        const isChosen = selected === voice.id;
+        const isChosen = voice.usable && selected === voice.id;
         return (
-          <div key={voice.id} className="flex items-center gap-1">
+          <div key={voice.id} className={`flex items-center gap-1 ${voice.usable ? "" : "opacity-60"}`}>
             <button
               type="button"
               onClick={() => void onChoose(voice)}
+              disabled={!voice.usable}
               aria-pressed={isChosen}
-              title={voice.id}
-              className="flex min-h-9 min-w-0 flex-1 items-center gap-3 rounded-md py-1.5 pl-1 pr-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              title={voice.usable ? voice.id : "This model's family isn't supported by the installed engine yet."}
+              className="flex min-h-9 min-w-0 flex-1 items-center gap-3 rounded-md py-1.5 pl-1 pr-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed"
             >
               <Volume2
                 size={14}
@@ -369,10 +373,16 @@ function VoiceList({
               <div className="min-w-0 flex-1">
                 <h4 className="truncate text-xs font-medium text-[var(--muted)]">{voice.name}</h4>
                 <p className="truncate text-[11px] text-[var(--quiet)]">
-                  {/* `0` means the audio.cpp engine has not answered a synthesis
-                      for this voice yet; showing a rate would be a guess. */}
-                  {voice.sampleRate > 0 ? `${(voice.sampleRate / 1000).toFixed(1)} kHz · ` : ""}
-                  {formatBytes(voice.size)}
+                  {voice.usable ? (
+                    <>
+                      {/* `0` means the audio.cpp engine has not answered a
+                          synthesis for this voice yet; a rate would be a guess. */}
+                      {voice.sampleRate > 0 ? `${(voice.sampleRate / 1000).toFixed(1)} kHz · ` : ""}
+                      {formatBytes(voice.size)}
+                    </>
+                  ) : (
+                    <>Needs a newer engine · {formatBytes(voice.size)}</>
+                  )}
                 </p>
               </div>
               {isChosen && <Check size={14} className="shrink-0 text-[var(--accent)]" />}
@@ -383,9 +393,10 @@ function VoiceList({
             <button
               type="button"
               onClick={() => onSettings(voice.id)}
+              disabled={!voice.usable}
               aria-label={`${voice.name} settings`}
-              title={`${voice.name} settings`}
-              className="grid size-8 shrink-0 place-items-center rounded-md text-[var(--quiet)] transition-colors hover:bg-[var(--raised)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              title={voice.usable ? `${voice.name} settings` : "No settings until an engine supports this family"}
+              className="grid size-8 shrink-0 place-items-center rounded-md text-[var(--quiet)] transition-colors hover:bg-[var(--raised)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Settings2 size={14} />
             </button>

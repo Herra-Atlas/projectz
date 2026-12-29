@@ -274,7 +274,7 @@ fn run(arguments: Value, root: PathBuf) -> Result<String, String> {
     // costs a read of whatever it is judging, and a file this far over the budget
     // cannot fit it whatever it contains. Four bytes per character is the widest
     // UTF-8 can be, so passing this gate is necessary rather than sufficient.
-    if full && meta.len() > FULL_READ_BYTE_CEILING {
+    if full && meta.len() > (full_read_budget() as u64) * 4 {
         return Err(format!(
             "{} is {:.1} MB, larger than a single whole read can carry. Read it in windows with \
              `offset` and `limit`, or use grep to find the lines you need.",
@@ -341,6 +341,7 @@ const FULL_READ_CHAR_BUDGET: usize = 300_000;
 /// Four bytes is the widest one UTF-8 character can be, so a file over this many
 /// bytes is over the character budget whatever it contains -- which makes the
 /// refusal cheap, and leaves the exact count to the check after the read.
+#[allow(dead_code)]
 const FULL_READ_BYTE_CEILING: u64 = (FULL_READ_CHAR_BUDGET as u64) * 4;
 
 /// Renders the whole file, or refuses it by name.
@@ -350,16 +351,30 @@ const FULL_READ_BYTE_CEILING: u64 = (FULL_READ_CHAR_BUDGET as u64) * 4;
 /// includes the line numbering, because the numbering is part of what is sent --
 /// a file of exactly the budget would otherwise arrive just over it.
 fn whole_file(body: &str, label: &str) -> Result<String, String> {
+    let budget = full_read_budget();
     let lines = body.lines().count();
     let size = body.chars().count();
-    if size + lines * LINE_OVERHEAD > FULL_READ_CHAR_BUDGET {
+    if size + lines * LINE_OVERHEAD > budget {
         return Err(format!(
-            "{label} is {size} characters over {lines} lines, past the {FULL_READ_CHAR_BUDGET} \
+            "{label} is {size} characters over {lines} lines, past the {budget} \
              character ceiling for a single whole read. Read it in windows with `offset` and \
              `limit` instead: the first window names the offset that continues it."
         ));
     }
     Ok(numbered_slice(body, 1, None))
+}
+
+/// The live window budget, from Settings.
+///
+/// A function rather than the constant so a change applies to the next call
+/// without restarting the app.
+fn read_budget() -> usize {
+    super::output::limits().read_file.max(1)
+}
+
+/// The live whole-read budget, from Settings.
+fn full_read_budget() -> usize {
+    super::output::limits().read_file_full.max(1)
 }
 
 /// List a directory's entries.
@@ -553,6 +568,9 @@ fn deepest_existing_ancestor(path: &Path) -> PathBuf {
 /// of a file, the bottom of a file, and no way to ask about the middle. A window
 /// that stops on a line boundary and names the `offset` that continues it can
 /// always be finished off in one more call.
+// The default window, kept for tests and for the documentation above. The live
+// value is `super::output::limits().read_file`.
+#[allow(dead_code)]
 const READ_CHAR_BUDGET: usize = 26_000;
 
 /// Room for the line number, the tab and the newline of one row.
@@ -577,6 +595,7 @@ const LINE_OVERHEAD: usize = 12;
 /// That is the one case paging cannot reach -- `offset` and `limit` address whole
 /// lines -- so it is stated rather than left as a silent gap.
 fn read_slice(body: &str, offset: usize, limit: Option<usize>) -> String {
+    let budget = read_budget();
     let lines: Vec<&str> = body.lines().collect();
     let total = lines.len();
     let start = offset.saturating_sub(1).min(total);
@@ -593,12 +612,12 @@ fn read_slice(body: &str, offset: usize, limit: Option<usize>) -> String {
     while end < total && end - start < wanted {
         let line = lines[end];
         let cost = line.chars().count() + LINE_OVERHEAD;
-        if cost > READ_CHAR_BUDGET {
+        if cost > budget {
             if end == start {
                 // The first line alone is over budget, so there is no window to
                 // give: show what fits and name the tool that can find a point
                 // inside it, because no offset can.
-                let taken = READ_CHAR_BUDGET - LINE_OVERHEAD;
+                let taken = budget.saturating_sub(LINE_OVERHEAD);
                 let head: String = line.chars().take(taken).collect();
                 out.push_str(&format!("{}\t{head}\n", end + 1));
                 out.push_str(&format!(
@@ -611,7 +630,7 @@ fn read_slice(body: &str, offset: usize, limit: Option<usize>) -> String {
             }
             break;
         }
-        if used + cost > READ_CHAR_BUDGET && end > start {
+        if used + cost > budget && end > start {
             break;
         }
         out.push_str(&(end + 1).to_string());

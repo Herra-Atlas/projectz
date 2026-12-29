@@ -17,7 +17,11 @@ const MAX_RESULTS = 8;
  */
 export function pageForEntry(entry: SettingsEntry): SettingsPage {
   if (entry.view === "form") return { view: "form", endpoint: null };
-  return { view: entry.view };
+  // **The assertion is the union's own rule, restated.** `SettingsView` is exactly
+  // the set of members that are complete as `{ view }`, so this is a widening the
+  // type system cannot distribute on its own -- it stops distributing a union this
+  // large. Adding a view to that exclusion list is what keeps this honest.
+  return { view: entry.view } as SettingsPage;
 }
 
 /**

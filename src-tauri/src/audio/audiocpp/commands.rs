@@ -26,6 +26,22 @@ pub async fn audio_status(purpose: String) -> Result<super::Status, String> {
     Ok(super::status(parse(&purpose)?).await)
 }
 
+/// Records the task a user picked for a package the engine cannot yet name.
+///
+/// Called from a download confirmation: the user said this file is a voice, a
+/// recogniser or a wake word, so its downloaded page can list it. The family
+/// stays unknown, so it is never handed to the server as a runnable model.
+#[tauri::command]
+pub fn audio_model_hint(name: String, task: String) -> Result<(), String> {
+    let task = match task.as_str() {
+        "tts" => families::Task::Tts,
+        "asr" => families::Task::Asr,
+        "wake" => families::Task::Wake,
+        other => return Err(format!("Unknown task: {other}")),
+    };
+    families::set_hint(&name, task)
+}
+
 /// Starts the server, reporting the status a start produced.
 ///
 /// The config is rebuilt from the folder before anything is planned, so the

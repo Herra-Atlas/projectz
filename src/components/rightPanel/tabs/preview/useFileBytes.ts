@@ -57,6 +57,10 @@ function mediaTypeFor(path: string): string {
       return "image/avif";
     case "pdf":
       return "application/pdf";
+    case "stl":
+      return "model/stl";
+    case "glb":
+      return "model/gltf-binary";
     default:
       return "application/octet-stream";
   }
@@ -65,12 +69,12 @@ function mediaTypeFor(path: string): string {
 /**
  * Reads a file's bytes for the previews that cannot be text.
  *
- * One hook for the image, PDF and Word previews: all three ask the same command
- * for the same bytes and differ only in what they draw, so the object URL's
- * lifetime -- created on arrival, revoked on the way out -- is managed in one
- * place. A leaked object URL holds the whole file in memory for the rest of the
- * session, which for a scanned PDF is exactly the kind of thing that makes an app
- * feel heavy.
+ * One hook for the image, PDF, Word and 3D model previews: all of them ask the
+ * same command for the same bytes and differ only in what they draw, so the
+ * object URL's lifetime -- created on arrival, revoked on the way out -- is
+ * managed in one place. A leaked object URL holds the whole file in memory for
+ * the rest of the session, which for a scanned PDF is exactly the kind of thing
+ * that makes an app feel heavy.
  */
 export function useFileBytes(path: string, skill: string | null = null) {
   const [data, setData] = useState<FileBytes | undefined>(undefined);

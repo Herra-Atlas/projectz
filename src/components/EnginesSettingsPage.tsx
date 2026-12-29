@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ChevronDown, ChevronRight, Download, Link2, LoaderCircle, RefreshCw, Trash2, Zap } from "lucide-react";
+import { Boxes, ChevronDown, ChevronRight, Download, Link2, LoaderCircle, RefreshCw, Trash2, Zap } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { HoldToDelete } from "./HoldToDelete";
 import type { Notify } from "../features/notifications/types";
+import { useStrataInstall } from "../features/strata/useStrataInstall";
 import { ANCHOR_ATTRIBUTE, FlashHighlight, SettingsPageTitle } from "./SettingsSection";
 
 type Engine = {
@@ -157,6 +159,29 @@ export default function EnginesSettingsPage({ onChanged, notify }: EnginesSettin
    * this flag are what report it.
    */
   const [installingLink, setInstallingLink] = useState(false);
+  /**
+   * Strata's own row.
+   *
+   * It lives on this page beside the llama.cpp engines because it answers the
+   * same question -- which local engine is installed and how current is it --
+   * but it does not download an archive from this app: Strata fetches its
+   * per-GPU engine itself on the first start, so this row installs, checks and
+   * updates the *program*, not an engine file.
+   */
+  const [strataOpen, setStrataOpen] = useState(false);
+  const [strataOutput, setStrataOutput] = useState("");
+  const {
+    install: strataInstall,
+    refresh: refreshStrata,
+    checkUpdates: checkStrataUpdates,
+    update: updateStrata,
+    checking: strataChecking,
+    updating: strataUpdating,
+    installing: strataInstalling,
+    installLog: strataInstallLog,
+    installStrata,
+    restartApp,
+  } = useStrataInstall();
 
   const installFromLink = async () => {
     const trimmed = link.trim();
@@ -267,9 +292,56 @@ export default function EnginesSettingsPage({ onChanged, notify }: EnginesSettin
   // link" further down the page -- two builds, one of which is not a llama.cpp
   // release and is already reported by its own section.
   const installedCount = catalogEngines.filter((engine) => engine.installed).length;
+  // Newest first: the first available official entry is the newest build. An
+  // update exists when something official is installed but that newest row is
+  // not the installed one. Read from the list this page already loaded, so the
+  // button and the rows cannot disagree.
+  const latestCatalog = catalogEngines.find((engine) => engine.available);
+  const updatable =
+    latestCatalog !== undefined &&
+    !latestCatalog.installed &&
+    catalogEngines.some((engine) => engine.installed);
   const summary = loading
     ? "Checking installed versions…"
     : `${installedCount} installed · ${catalogEngines.length} versions available`;
+
+  // Strata's actions. Kept here rather than in the Strata page's hooks because
+  // this row only needs the three: read the version, ask what would change, and
+  // run the updater. Model folders and launch flags belong on the Strata page.
+  const runStrataCheck = useCallback(async () => {
+    try {
+      setStrataOutput(await checkStrataUpdates());
+    } catch (reason) {
+      notify("error", String(reason));
+    }
+  }, [checkStrataUpdates, notify]);
+
+  const runStrataUpdate = useCallback(async () => {
+    try {
+      setStrataOutput(await updateStrata());
+      notify("success", "Strata update finished");
+      onChanged();
+    } catch (reason) {
+      notify("error", String(reason));
+    }
+  }, [notify, onChanged, updateStrata]);
+
+  const runStrataInstall = useCallback(async () => {
+    try {
+      const { status } = await installStrata();
+      if (status.found) {
+        notify("success", `Strata ${status.version ?? "installed"}`);
+        onChanged();
+        return;
+      }
+      // Detection reads the registry PATH and Strata's own folder, so this is
+      // the rare case where the running process still cannot see it.
+      notify("info", "Restarting ProjectZ to finish Strata setup");
+      restartApp();
+    } catch (reason) {
+      notify("error", String(reason));
+    }
+  }, [installStrata, notify, onChanged, restartApp]);
 
   return (
     <section>
@@ -283,6 +355,16 @@ export default function EnginesSettingsPage({ onChanged, notify }: EnginesSettin
           <div className="flex min-h-[68px] items-center gap-2 px-4 py-3">
             <button type="button" onClick={() => setExpanded((current) => !current)} aria-expanded={expanded} aria-label={`${expanded ? "Collapse" : "Expand"} llama.cpp Vulkan engines`} title={`${expanded ? "Collapse" : "Expand"} llama.cpp Vulkan engines`} className="grid size-9 shrink-0 place-items-center rounded-md text-[var(--muted)] hover:bg-[var(--raised)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"><Zap size={16} /></button>
             <div className="min-w-0 flex-1"><h3 className="truncate text-sm font-medium">llama.cpp Vulkan</h3><p className="truncate text-xs text-[var(--quiet)]">{summary}</p></div>
+            {updatable && (
+              <button
+                type="button"
+                onClick={() => void installEngine(latestCatalog!)}
+                disabled={workingId !== null}
+                className="inline-flex min-h-8 shrink-0 items-center rounded-md bg-[var(--accent)] px-2.5 text-[12px] font-medium text-[var(--accent-ink)] transition-opacity hover:opacity-90 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              >
+                Update to {latestCatalog!.version}
+              </button>
+            )}
             <span className="hidden shrink-0 text-[11px] text-[var(--muted)] sm:block">Windows x64</span>
             <span className="grid size-9 shrink-0 place-items-center text-[var(--quiet)]" aria-hidden="true">{expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</span>
           </div>
@@ -307,6 +389,72 @@ export default function EnginesSettingsPage({ onChanged, notify }: EnginesSettin
                 </button>
               )}
             </div>}
+          </div>}
+        </article>
+
+        {/* Strata, beside the llama.cpp catalog because it answers the same
+            question. It has no release catalog of its own here: its engine is
+            fetched per graphics card by `strata launch` on the first start, so
+            this row manages the *program*, not an archive. */}
+        <article data-settings-anchor="engines.strata">
+          <FlashHighlight anchor="engines.strata" />
+          <div className="flex min-h-[68px] flex-wrap items-center gap-2 px-4 py-3">
+            <button type="button" onClick={() => setStrataOpen((current) => !current)} aria-expanded={strataOpen} aria-label={`${strataOpen ? "Collapse" : "Expand"} Strata`} title={`${strataOpen ? "Collapse" : "Expand"} Strata`} className="grid size-9 shrink-0 place-items-center rounded-md text-[var(--muted)] hover:bg-[var(--raised)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"><Boxes size={16} /></button>
+            <div className="min-w-0 flex-1">
+              <h3 className="truncate text-sm font-medium">Strata</h3>
+              <p className="truncate text-xs text-[var(--quiet)]">
+                {strataInstall?.found
+                  ? `${strataInstall.version ?? "Installed"}${strataInstall.path ? ` · ${strataInstall.path}` : ""}`
+                  : "Not installed · its GPU engine is downloaded by Strata on first start"}
+              </p>
+            </div>
+            {!strataInstall?.found && <span className="shrink-0 text-[11px] text-[var(--quiet)]">Not installed</span>}
+            <span className="grid size-9 shrink-0 place-items-center text-[var(--quiet)]" aria-hidden="true">{strataOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</span>
+          </div>
+
+          {strataOpen && <div className="mb-3 ml-[2.75rem] border-l border-[var(--line)] py-1 pl-3">
+            <div className="flex flex-wrap items-center gap-2 py-1.5">
+              <button type="button" onClick={() => void refreshStrata()} className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-[var(--line)] px-2.5 text-xs text-[var(--muted)] hover:bg-[var(--raised)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">
+                <RefreshCw size={13} />
+                Recheck
+              </button>
+              {strataInstall?.found && (
+                <button type="button" onClick={() => void runStrataCheck()} disabled={strataChecking} className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-[var(--line)] px-2.5 text-xs text-[var(--muted)] hover:bg-[var(--raised)] hover:text-[var(--text)] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">
+                  <RefreshCw size={13} className={strataChecking ? "animate-spin" : ""} />
+                  {strataChecking ? "Checking…" : "Check for updates"}
+                </button>
+              )}
+              {strataInstall?.found && (
+                <button type="button" onClick={() => void runStrataUpdate()} disabled={strataUpdating} className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 text-xs font-medium text-[var(--accent-ink)] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">
+                  {strataUpdating ? <LoaderCircle size={13} className="animate-spin" /> : <Download size={13} />}
+                  {strataUpdating ? "Updating…" : "Update Strata"}
+                </button>
+              )}
+              <button type="button" onClick={() => void openUrl("https://github.com/Niko1221/Strata/releases/latest")} className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-[var(--line)] px-2.5 text-xs text-[var(--muted)] hover:bg-[var(--raised)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">
+                <Link2 size={13} />
+                Download page
+              </button>
+            </div>
+
+            {strataInstall?.found && (
+              <p className="py-1 text-[11px] text-[var(--quiet)]">Updates never stop a serving model.</p>
+            )}
+
+            {!strataInstall?.found && (
+              <div className="space-y-2 py-1">
+                <button type="button" onClick={() => void runStrataInstall()} disabled={strataInstalling} className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[var(--text)] px-3 text-xs font-medium text-[var(--page)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">
+                  {strataInstalling ? <LoaderCircle size={13} className="animate-spin" /> : <Download size={13} />}
+                  {strataInstalling ? "Installing…" : "Install Strata"}
+                </button>
+                {strataInstalling && strataInstallLog && <p className="truncate text-[11px] text-[var(--quiet)]" title={strataInstallLog}>{strataInstallLog}</p>}
+              </div>
+            )}
+
+            {strataOutput && <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-[var(--line)] bg-[var(--rail)] px-3 py-2 text-[11px] leading-5 text-[var(--muted)]">{strataOutput}</pre>}
+
+            <p className="pb-1 pt-1 text-[11px] text-[var(--quiet)]">
+              ProjectZ does not bundle Strata. Its first start downloads the engine for your graphics card and any missing model files; this row manages the program itself.
+            </p>
           </div>}
         </article>
 

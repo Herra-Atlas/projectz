@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { RotateCcw } from "lucide-react";
 import HelpMark from "./HelpMark";
 
 /** Shared primitives for the settings pages.
@@ -8,9 +9,9 @@ import HelpMark from "./HelpMark";
     the eye separate "Title generation" from the row under it without drawing a
     box around both. Spacing and that line carry the grouping. */
 
-type SettingsSectionProps = { title: string; children: ReactNode };
+type SettingsSectionProps = { title: string; children: ReactNode; /** Controls that belong beside the heading, e.g. "Add". */ actions?: ReactNode };
 
-export function SettingsSection({ title, children }: SettingsSectionProps) {
+export function SettingsSection({ title, children, actions }: SettingsSectionProps) {
   return (
     // A category is separated by a **hairline that fades to the right**, not a hard bar
     // across the page: the boundary is visible where the heading is and dissolves where
@@ -26,8 +27,12 @@ export function SettingsSection({ title, children }: SettingsSectionProps) {
       <div className="settings-section-rule h-px w-full bg-[linear-gradient(to_right,var(--line-strong),var(--line)_45%,transparent)]" />
       {/* Aligned with the row labels, not the page edge: without the panel there is no
           border for the heading to sit on, and a heading at 0 beside rows at 16 read as
-          a misalignment rather than as a hierarchy. */}
-      <h3 className="px-4 pb-2 pt-4 text-[12px] font-semibold tracking-tight text-[var(--muted)]">{title}</h3>
+          a misalignment rather than as a hierarchy. An action sits on the same line so
+          "Add folder" belongs to the list it adds to rather than floating below it. */}
+      <div className="flex items-center justify-between gap-3 px-4 pb-2 pt-4">
+        <h3 className="text-[12px] font-semibold tracking-tight text-[var(--muted)]">{title}</h3>
+        {actions}
+      </div>
       {/* No wrapper surface, only the rule between rows. It also cannot clip a
           popover: a model picker opening downwards from a row, or a preview card
           anchored inside one, used to be cut off by an `overflow-hidden` panel.
@@ -190,9 +195,18 @@ type SettingRowProps = {
   /** Full-width controls, such as a textarea, sit under the label instead of beside it. */
   stacked?: boolean;
   control?: ReactNode;
+  /**
+   * Puts this row back to its default.
+   *
+   * Present only on rows with a default worth returning to. The button is drawn
+   * beside the control, so it reads as acting on that value rather than on the
+   * page; `resetDisabled` says the row already holds the default.
+   */
+  onReset?: () => void;
+  resetDisabled?: boolean;
 };
 
-export function SettingRow({ label, anchor, description, hint, stacked, control }: SettingRowProps) {
+export function SettingRow({ label, anchor, description, hint, stacked, control, onReset, resetDisabled }: SettingRowProps) {
   return (
     <div
       {...(anchor ? { [ANCHOR_ATTRIBUTE]: anchor } : {})}
@@ -211,8 +225,29 @@ export function SettingRow({ label, anchor, description, hint, stacked, control 
         </p>
         {description && <p className="mt-0.5 max-w-md text-[12px] leading-5 text-[var(--muted)]">{description}</p>}
       </div>
-      {control && <div className={stacked ? "mt-3" : "shrink-0"}>{control}</div>}
+      {control && (
+        <div className={stacked ? "mt-3 flex min-w-0 items-start gap-2" : "flex shrink-0 items-center gap-2"}>
+          <div className={stacked ? "min-w-0 flex-1" : undefined}>{control}</div>
+          {onReset && <ResetButton onClick={onReset} disabled={resetDisabled} label={`Reset ${label} to default`} />}
+        </div>
+      )}
     </div>
+  );
+}
+
+/** The small control that restores one row's default. */
+function ResetButton({ onClick, disabled, label }: { onClick: () => void; disabled?: boolean; label: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={label}
+      title={disabled ? "Already at the default" : label}
+      className="grid size-7 shrink-0 place-items-center rounded-md text-[var(--quiet)] transition-colors hover:bg-[var(--raised)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--quiet)]"
+    >
+      <RotateCcw size={13} />
+    </button>
   );
 }
 

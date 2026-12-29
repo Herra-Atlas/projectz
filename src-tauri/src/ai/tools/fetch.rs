@@ -9,8 +9,6 @@
 //! either way. Exposing it separately is what lets a model go deeper than a
 //! search result summary without a second search.
 
-use kestrelsearch::KestrelClient;
-
 use serde_json::Value;
 
 use super::{ToolContext, ToolSpec};
@@ -45,9 +43,8 @@ pub fn spec() -> ToolSpec {
 
 /// Same client the search path uses.
 ///
-/// Built per call rather than shared, because the search client is held in a
-/// `OnceCell` for the whole process and this one is used rarely enough that
-/// holding a connection pool open for it is not worth the coupling.
+/// Shared so a Tor policy change (and its proxy window) applies to `web_fetch`
+/// exactly as it does to `search_web`, and the connection pools are reused.
 async fn fetch(arguments: Value, context: ToolContext) -> Result<String, String> {
     let url = arguments
         .get("url")
@@ -78,7 +75,7 @@ async fn fetch(arguments: Value, context: ToolContext) -> Result<String, String>
         }
     }
 
-    let client = KestrelClient::new().map_err(|error| error.to_string())?;
+    let client = crate::websearch::shared_client()?;
     let pages = client
         .fetch_all(&[url.clone()], &super::websearch::page_options())
         .await

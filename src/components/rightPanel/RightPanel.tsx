@@ -307,10 +307,14 @@ export default function RightPanel({ open, width, workspace, skill = null, onClo
    */
   const titleForModel = useCallback(
     (id: string): Promise<string> =>
-      invoke<{ id: string; name: string }[]>("local_models_list")
+      invoke<{ id: string; name: string; runtime?: string }[]>("local_models_list")
         .then((models) => {
-          const name = models.find((model) => model.id === id)?.name;
-          return `llama-server · ${name ?? id.slice(0, 8)}`;
+          const model = models.find((entry) => entry.id === id);
+          // The row's own runtime, because the terminal belongs to the process
+          // behind it: "llama-server" over a Strata log would name the wrong
+          // program.
+          const label = model?.runtime === "strata" ? "Strata" : "llama-server";
+          return `${label} · ${model?.name ?? id.slice(0, 8)}`;
         })
         .catch(() => `llama-server · ${id.slice(0, 8)}`),
     [],
@@ -789,6 +793,7 @@ export default function RightPanel({ open, width, workspace, skill = null, onClo
                 onSelect={setActiveTerminalId}
                 onNew={handleNewTerminal}
                 onClose={handleCloseTerminal}
+                onOpenUrl={handlePreviewInBrowser}
               />
             ) : activeView === "browser" ? (
               // `open` is part of the condition because the browser's whole body is

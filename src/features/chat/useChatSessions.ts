@@ -333,12 +333,21 @@ export function useChatSessions(enabled: boolean, reloadKey = 0, modelId = "", p
     });
   }, [modelId, providerId]);
 
-  /** Applies a header-only change and persists it without touching messages. */
+  /**
+   * Applies a header-only change and persists it without touching messages.
+   *
+   * `updatedAt` is deliberately left alone. It is the time of the last message
+   * -- the overview reports it as "last change, since the last message" -- and
+   * the sidebar orders by it, so stamping it here moved a conversation to the top
+   * of the list for a rename, a dot colour or an exclusion nobody typed into.
+   * Re-sorting still runs because a header that affects order (the pin) is written
+   * through this path too.
+   */
   const updateHeader = useCallback((id: string, change: Partial<ChatSessionHeader>) => {
     setSessions((current) => {
       const session = current.find((item) => item.id === id);
       if (!session) return current;
-      const updated: ChatSessionHeader = { ...session, ...change, updatedAt: new Date().toISOString() };
+      const updated: ChatSessionHeader = { ...session, ...change };
       void chatRepository.saveHeader(updated);
       return sortSessions([updated, ...current.filter((item) => item.id !== id)]);
     });
@@ -374,6 +383,11 @@ export function useChatSessions(enabled: boolean, reloadKey = 0, modelId = "", p
 
   const setSessionDotColor = useCallback((id: string, dotColor?: string) => {
     updateHeader(id, { dotColor });
+  }, [updateHeader]);
+
+  /** Adds or removes a conversation from the taste learner's reach. */
+  const setSessionTasteExcluded = useCallback((id: string, excludeTaste: boolean) => {
+    updateHeader(id, { excludeTaste });
   }, [updateHeader]);
 
   /**
@@ -432,6 +446,7 @@ export function useChatSessions(enabled: boolean, reloadKey = 0, modelId = "", p
     setAutoTitle,
     renameSession,
     setSessionDotColor,
+    setSessionTasteExcluded,
     setSessionWorkingMode,
     togglePinned,
     deleteSession,

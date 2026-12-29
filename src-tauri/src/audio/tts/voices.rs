@@ -40,6 +40,12 @@ pub struct VoiceEntry {
     /// `piper`, `audiocpp` or `llamacpp`, so the page can badge where a voice
     /// comes from and group it without a second list.
     pub engine: String,
+    /// Whether the engine can actually run this voice now.
+    ///
+    /// False for an audio.cpp package whose family the installed engine does not
+    /// name: it is downloadable and listed, but the page must not let it be
+    /// chosen, because the server would refuse it by name.
+    pub usable: bool,
     /// Whether this voice can speak right now without a cold start.
     ///
     /// Piper is always ready -- its process is per sentence -- and the two
@@ -75,6 +81,8 @@ pub async fn list(app: Option<&tauri::AppHandle>) -> Vec<VoiceEntry> {
             sample_rate,
             size: model.size,
             engine: "audiocpp".to_string(),
+            // A family the engine cannot name is listed but not runnable.
+            usable: model.family != "unknown",
             loaded: audio_running,
         });
     }
@@ -96,6 +104,7 @@ pub async fn list(app: Option<&tauri::AppHandle>) -> Vec<VoiceEntry> {
                     .map(|meta| meta.len())
                     .unwrap_or(0),
                 engine: "llamacpp".to_string(),
+                usable: true,
                 loaded: loaded.as_deref() == Some(model.path.as_str()),
             });
         }
@@ -160,10 +169,15 @@ pub async fn resolve(app: Option<&tauri::AppHandle>, id: Option<&str>) -> Result
         return Err(format!("The voice is missing. Expected {id}."));
     }
     if super::audiocpp::owns_path(id) {
+        // A family the installed engine cannot name is not a voice it can speak
+        // with. Refusing here gives a clear reason instead of the server's
+        // "unknown model id", and stops a stale selection from being used.
         let model = super::audiocpp::voices()
             .into_iter()
-            .find(|model| model.path == path)
-            .ok_or_else(|| format!("The voice is missing. Expected {id}."))?;
+            .find(|model| model.path == path && model.family != "unknown")
+            .ok_or_else(|| {
+                "This voice needs a newer audio.cpp engine before it can speak.".to_string()
+            })?;
         return Ok(Speaking::Audiocpp(model));
     }
     // A GGUF in the chat library is not a Piper voice and must never be handed to
@@ -330,6 +344,7 @@ fn entry_for(path: &Path) -> Option<VoiceEntry> {
         sample_rate,
         size: std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
         engine: "piper".to_string(),
+        usable: true,
         // Piper holds no model between sentences, so it is ready by definition.
         loaded: true,
     })

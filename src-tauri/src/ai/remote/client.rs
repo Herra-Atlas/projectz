@@ -19,11 +19,46 @@ use crate::ai::types::{ChatAttachment, ChatEvent, ChatMessage, ReasoningEffort};
 #[cfg(test)]
 mod tests {
     use super::{
-        accumulate_usage, base64_byte_len, budget_notice, merge_round_usage, BUDGET_FINAL_REMAINING,
-        REQUEST_ATTEMPTS,
+        accumulate_usage, base64_byte_len, budget_notice, merge_round_usage, prepare_messages,
+        BUDGET_FINAL_REMAINING, REQUEST_ATTEMPTS,
     };
-    use crate::ai::types::ReasoningEffort;
+    use crate::ai::types::{ChatMessage, MessageAttachment, ReasoningEffort};
     use serde_json::{json, Value};
+
+    /// Attachments stay on the user turn they were sent with, so a document
+    /// from an earlier turn is still in the prompt when a later turn asks
+    /// about it.
+    #[test]
+    fn a_stored_attachment_reaches_its_own_turn_not_only_the_last() {
+        let messages = vec![
+            ChatMessage {
+                role: "user".into(),
+                content: "summarise this".into(),
+                attachments: vec![MessageAttachment {
+                    id: Some("att-1".into()),
+                    name: "paper.pdf".into(),
+                    mime_type: "text/plain".into(),
+                    data_base64: Some("cGFwZXI=".into()),
+                }],
+                ..Default::default()
+            },
+            ChatMessage {
+                role: "assistant".into(),
+                content: "It is about rank.".into(),
+                ..Default::default()
+            },
+            ChatMessage {
+                role: "user".into(),
+                content: "what was the title?".into(),
+                ..Default::default()
+            },
+        ];
+        let prepared = prepare_messages(&messages, &[]).unwrap();
+        let first = prepared[0]["content"].as_array().expect("content parts");
+        assert_eq!(first.len(), 2);
+        assert!(first[1]["text"].as_str().unwrap().contains("paper"));
+        assert_eq!(prepared[2]["content"], "what was the title?");
+    }
 
     /// The size gate must agree with the decoder without paying for it: an
     /// image attachment is never decoded, and its length is read from the
@@ -128,6 +163,27 @@ mod tests {
         let mut usage = Value::Null;
         merge_round_usage(&mut usage, &json!({"prompt_tokens": 100}));
         assert!(usage.get("context_cached_tokens").is_none());
+    }
+
+    /// A round that sent no usage must not prevent the first round that did from
+    /// establishing the starting context. Leaving it unset made the frontend fall
+    /// back to the final round's prompt, which tool results inflate.
+    #[test]
+    fn the_first_reported_round_sets_the_context_when_an_earlier_round_reported_nothing() {
+        let mut usage = Value::Null;
+        merge_round_usage(&mut usage, &json!({}));
+        merge_round_usage(
+            &mut usage,
+            &json!({"prompt_tokens": 400, "cached_tokens": 300, "completion_tokens": 7}),
+        );
+        merge_round_usage(
+            &mut usage,
+            &json!({"prompt_tokens": 900, "cached_tokens": 100, "completion_tokens": 9}),
+        );
+        assert_eq!(usage["context_tokens"], 400);
+        assert_eq!(usage["context_cached_tokens"], 300);
+        assert_eq!(usage["prompt_tokens"], 900);
+        assert_eq!(usage["used_prompt_tokens"], 1300);
     }
 
     /// A level the provider listed goes out byte for byte. Providers spell these
@@ -293,6 +349,18 @@ pub async fn stream_chat(
 ) -> Result<(String, Value), String> {
     // Shared across every run and every internal completion: see `http_client`.
     let client = http_client();
+    // A stored turn carries attachment metadata only. Hydrating here, once per
+    // send, means the webview never carries a 15 MB payload on every later turn
+    // -- and a document attached three turns ago still reaches the model.
+    let hydrated = match database {
+        Some(database) => {
+            let mut copy = messages.to_vec();
+            database.hydrate_message_attachments(&mut copy)?;
+            Some(copy)
+        }
+        None => None,
+    };
+    let messages = hydrated.as_deref().unwrap_or(messages);
     let payload = prepare_messages(messages, attachments)?;
     // Filtered by the run's access set before anything else sees it, so a
     // capability this run does not hold is never advertised and cannot be asked
@@ -351,7 +419,10 @@ pub async fn stream_chat(
                 kind: "compaction".into(),
                 text: Some(crate::ai::compact::notice().to_string()),
                 error: None,
-                metrics: None,
+                // How many of the newest turns the pass left in place. The chat
+                // view marks everything older as forgotten, which is what dims it
+                // and keeps it out of later requests.
+                metrics: Some(json!({ "keep_recent": compression.protect_recent })),
             });
         }
         // The summary is the only depth that costs a model call, and it runs only
@@ -438,7 +509,7 @@ pub async fn stream_chat(
         }
         emit_status(run_id, "thinking", &on_event);
         let (tool_calls, content, round_usage, reasoning_text) = stream_completion(
-            client,
+            &client,
             endpoint,
             model,
             &conversation,
@@ -501,9 +572,10 @@ pub async fn stream_chat(
         // The assistant turn that requested the tools is echoed back before their
         // results. A `tool` message has to answer a `tool_calls` message that
         // came before it, so the order here is required, not cosmetic.
+        let assistant_content = content;
         conversation.push(json!({
             "role": "assistant",
-            "content": if content.is_empty() { Value::Null } else { Value::String(content) },
+            "content": if assistant_content.is_empty() { Value::Null } else { Value::String(assistant_content.clone()) },
             "tool_calls": tool_calls.iter().map(|call| json!({
                 "id": call.id,
                 "type": "function",
@@ -534,6 +606,8 @@ pub async fn stream_chat(
             sink: &sink,
             run_id,
             emit: &on_event,
+            round,
+            assistant_content: &assistant_content,
         };
 
         let mut index = 0;
@@ -585,7 +659,7 @@ pub async fn stream_chat(
     emit_status(run_id, "thinking", &on_event);
     conversation.push(budget_notice(0));
     let (_, content, round_usage, reasoning_text) = stream_completion(
-        client,
+        &client,
         endpoint,
         model,
         &conversation,
@@ -782,18 +856,27 @@ async fn summarise_dropped(
 fn merge_round_usage(usage: &mut Value, round: &Value) {
     if usage.is_null() {
         *usage = round.clone();
-        if let Some(target) = usage.as_object_mut() {
-            if let Some(start) = round.get("prompt_tokens") {
-                target.insert("context_tokens".to_string(), start.clone());
-            }
-            if let Some(cached) = round.get("cached_tokens") {
-                target.insert("context_cached_tokens".to_string(), cached.clone());
-            }
-        }
     } else if let (Some(target), Some(values)) = (usage.as_object_mut(), round.as_object()) {
         // Later rounds carry the final answer's throughput, so they win.
         for (key, value) in values {
             target.insert(key.clone(), value.clone());
+        }
+    }
+    if let Some(target) = usage.as_object_mut() {
+        // Recorded from the first round that actually reported usage, not merely
+        // the first round: a provider can leave usage off an early round and send
+        // it later. Without this the context stayed absent and the frontend fell
+        // back to the final round's prompt, which tool results inflate far beyond
+        // the conversation's own size.
+        if target.get("context_tokens").and_then(Value::as_u64).is_none() {
+            if let Some(start) = round.get("prompt_tokens") {
+                target.insert("context_tokens".to_string(), start.clone());
+            }
+        }
+        if target.get("context_cached_tokens").and_then(Value::as_u64).is_none() {
+            if let Some(cached) = round.get("cached_tokens") {
+                target.insert("context_cached_tokens".to_string(), cached.clone());
+            }
         }
     }
     accumulate_usage(usage, round);
@@ -837,11 +920,15 @@ fn accumulate_usage(usage: &mut Value, round: &Value) {
 }
 
 /// The `role: "tool"` message answering one call.
+///
+/// Trimmed to match what the transcript stores (`model_context` trims the
+/// result before it is saved), so replaying a stored reply produces the same
+/// bytes the live run sent and the provider's cached prefix survives the turn.
 fn tool_message(call_id: &str, content: &str) -> Value {
     json!({
         "role": "tool",
         "tool_call_id": call_id,
-        "content": content
+        "content": content.trim()
     })
 }
 
@@ -864,9 +951,36 @@ struct CallRunner<'a> {
     sink: &'a crate::ai::tools::Sink,
     run_id: &'a str,
     emit: &'a Arc<dyn Fn(ChatEvent) + Send + Sync>,
+    /// The tool round this call belongs to, counted from zero for the reply.
+    ///
+    /// Stored on the activity step so a later turn can rebuild the protocol
+    /// exactly as it was sent: one assistant call turn and its results per
+    /// round, rather than every call of the reply merged into one turn.
+    round: usize,
+    /// The text the assistant wrote in the same round as these calls.
+    assistant_content: &'a str,
 }
 
 impl<'a> CallRunner<'a> {
+    /// Carries the round and its assistant prose on a tool step event.
+    ///
+    /// Both live in the activity step and are read by `ai::history::expand`.
+    /// Without them the stored shape differs from the live request from the
+    /// first tool call on, so every new turn re-prefilled the whole conversation
+    /// instead of reusing its cached prefix.
+    fn step(&self, mut event: ChatEvent) -> ChatEvent {
+        if let Some(metrics) = event.metrics.as_mut().and_then(Value::as_object_mut) {
+            metrics.insert("round".into(), Value::from(self.round));
+            if !self.assistant_content.is_empty() {
+                metrics.insert(
+                    "assistant_content".into(),
+                    Value::from(self.assistant_content),
+                );
+            }
+        }
+        event
+    }
+
     /// Gates, runs and reports one call, returning the message that answers it.
     ///
     /// `Err` means the *run* should end — today only a stop arriving while a
@@ -884,7 +998,7 @@ impl<'a> CallRunner<'a> {
                 // dropped malformed call looks exactly like a model that changed
                 // its mind. Marked cached because no execution means no measured
                 // time, and a missing duration must not read as "instant".
-                (self.emit)(tool_result_event(
+                (self.emit)(self.step(tool_result_event(
                     self.run_id,
                     index,
                     call,
@@ -892,7 +1006,7 @@ impl<'a> CallRunner<'a> {
                     None,
                     true,
                     &error,
-                ));
+                )));
                 return Ok(tool_message(&call.id, &error));
             }
         };
@@ -910,7 +1024,7 @@ impl<'a> CallRunner<'a> {
             .cache
             .and_then(|cache| cache.get(self.session, &call.name, effect, &arguments))
         {
-            (self.emit)(tool_result_event(
+            (self.emit)(self.step(tool_result_event(
                 self.run_id,
                 index,
                 call,
@@ -918,7 +1032,7 @@ impl<'a> CallRunner<'a> {
                 None,
                 true,
                 &cached,
-            ));
+            )));
             return Ok(tool_message(&call.id, &cached));
         }
 
@@ -928,7 +1042,7 @@ impl<'a> CallRunner<'a> {
         // waited, and hiding it would report a tool as instant while a dialog sat
         // open.
         emit_status(self.run_id, tool_status(&call.name), self.emit);
-        (self.emit)(tool_call_event(self.run_id, index, call, &arguments));
+        (self.emit)(self.step(tool_call_event(self.run_id, index, call, &arguments)));
         let call_started = std::time::Instant::now();
         // The gate runs here, on the loop's behalf rather than the tool's. A tool
         // that forgot to check would still be checked, which is the only
@@ -991,7 +1105,7 @@ impl<'a> CallRunner<'a> {
             // can carry on rather than losing the conversation. Shown as a refused
             // row rather than nothing: the user declined it, and reporting it as
             // attempted-and-cancelled would misreport their own decision.
-            (self.emit)(tool_result_event(
+            (self.emit)(self.step(tool_result_event(
                 self.run_id,
                 index,
                 call,
@@ -999,7 +1113,7 @@ impl<'a> CallRunner<'a> {
                 Some(call_started.elapsed().as_secs_f64()),
                 true,
                 &reason,
-            ));
+            )));
             return Ok(tool_message(&call.id, &reason));
         }
 
@@ -1060,7 +1174,7 @@ impl<'a> CallRunner<'a> {
         }
         // Announced whether or not it worked. A tool that failed still ran, and
         // the row is what shows the user why before the model decides what to do.
-        (self.emit)(tool_result_event(
+        (self.emit)(self.step(tool_result_event(
             self.run_id,
             index,
             call,
@@ -1068,7 +1182,7 @@ impl<'a> CallRunner<'a> {
             Some(call_started.elapsed().as_secs_f64()),
             false,
             &result,
-        ));
+        )));
         // A failure is never cached. The model is expected to retry with corrected
         // arguments, and a cached error would answer that retry with the same
         // failure every time.
@@ -1209,6 +1323,10 @@ fn tool_call_event(run_id: &str, index: usize, call: &ToolCall, arguments: &Valu
         .expect("summary fields are an object");
     object.insert("index".into(), Value::from(index));
     object.insert("running".into(), Value::Bool(true));
+    // The call's own identity and arguments, kept so a later turn can replay it
+    // as the protocol it was rather than as a written summary.
+    object.insert("id".into(), Value::from(call.id.clone()));
+    object.insert("call_arguments".into(), Value::from(call.arguments.clone()));
     step_event(run_id, "tool_call", call, fields)
 }
 
@@ -1241,6 +1359,8 @@ fn tool_result_event(
         .expect("summary fields are an object");
     object.insert("index".into(), Value::from(index));
     object.insert("running".into(), Value::Bool(false));
+    object.insert("id".into(), Value::from(call.id.clone()));
+    object.insert("call_arguments".into(), Value::from(call.arguments.clone()));
     // Absent rather than zero for a call that never ran. Zero would read as a
     // genuinely instant result, which is a different claim.
     if let Some(seconds) = seconds {
@@ -1403,22 +1523,37 @@ mod retry_tests {
     }
 }
 
-/// One connection pool for every provider request in the app.
+/// One connection pool per network route for every provider request in the app.
 ///
-/// A `reqwest::Client` owns its connection pool, TLS state and DNS cache. Building
-/// one per run -- and one more per internal completion -- meant opening a fresh
-/// connection (and, for a remote provider, paying a full TLS handshake) before
-/// every reply. The only per-call thing about the old clients was a timeout, and
-/// that now rides the request. `connect_timeout` stays here because it is about the
-/// pool, not about one call.
-fn http_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .build()
-            .expect("a client with only a connect timeout cannot fail to build")
-    })
+/// A `reqwest::Client` owns its connection pool, TLS state and DNS cache, and it
+/// fixes its proxy when it is built. Building one per run -- and one more per
+/// internal completion -- meant opening a fresh connection (and, for a remote
+/// provider, paying a full TLS handshake) before every reply. The client is
+/// therefore cached, keyed by the proxy URL the policy currently gives provider
+/// traffic: toggling Tor swaps the key and builds a new pool once, and the old
+/// pool is dropped with its idle connections. The only per-call thing about the
+/// request is a timeout, and that rides the request. `connect_timeout` stays
+/// here because it is about the pool, not about one call.
+fn http_client() -> reqwest::Client {
+    static CLIENT: std::sync::Mutex<Option<(Option<String>, reqwest::Client)>> =
+        std::sync::Mutex::new(None);
+    let key = crate::network::client::proxy_url(crate::network::Scope::Providers);
+    let mut cache = CLIENT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached_key, client)) = cache.as_ref() {
+        if *cached_key == key {
+            return client.clone();
+        }
+    }
+    let client = crate::network::client::apply(
+        reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(15)),
+        crate::network::Scope::Providers,
+    )
+    .build()
+    .expect("a client with only a connect timeout cannot fail to build");
+    *cache = Some((key, client.clone()));
+    client
 }
 
 /// Sends one chat request, retrying once before a failure is final.
@@ -1510,11 +1645,26 @@ struct StreamBody<'a> {
     reasoning_control: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<&'a Value>,
+    /// A `Value`, not a `&'static str`: the API surface forwards whatever the
+    /// caller sent -- `"auto"`, `"required"`, or a named function object -- while
+    /// the app's own runs send `"auto"`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    tool_choice: Option<&'static str>,
+    tool_choice: Option<&'a Value>,
     /// Where the bundled server stops emitting.
     #[serde(skip_serializing_if = "Option::is_none")]
     stop: Option<&'static [&'static str]>,
+    /// Sent only when the caller named one.
+    ///
+    /// The app's own runs never do: a reply is bounded by its round budget and by
+    /// the provider's own ceiling, so there is no figure here to invent. The API
+    /// surface is different -- its caller *did* name one, in the request it sent,
+    /// and dropping the field would hand back more than it asked to pay for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
+    /// Same reasoning as `max_tokens`: a translation that silently ignored
+    /// `temperature: 0` would answer with randomness the caller ruled out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f32>,
 }
 
 /// The marker a multimodal local model uses to switch from words to audio.
@@ -1544,6 +1694,8 @@ mod stop_tests {
             tools: None,
             tool_choice: None,
             stop,
+            max_tokens: None,
+            temperature: None,
         }
     }
 
@@ -1613,6 +1765,11 @@ async fn stream_completion(
     // Passed through exactly as the provider spelled it. The field is only added
     // when there is a level to send, because a model that takes no reasoning
     // control rejects the field as firmly as it rejects a wrong value.
+    //
+    // The app's own runs always let the model choose. A borrowed `Value` rather
+    // than a literal because the API surface forwards the caller's own choice
+    // through the same field.
+    let tool_choice = tools.map(|_| Value::String("auto".to_string()));
     let body = StreamBody {
         model,
         messages,
@@ -1623,15 +1780,42 @@ async fn stream_completion(
         reasoning_effort: reasoning.wire_value(),
         reasoning_control: enable_reasoning_control.then_some(true),
         tools,
-        tool_choice: tools.map(|_| "auto"),
+        tool_choice: tool_choice.as_ref(),
         stop: enable_reasoning_control.then_some(AUDIO_OUT),
+        // The app's own runs name neither: a reply is bounded by its rounds and by
+        // whatever ceiling the provider applies, and there is no figure here that
+        // would be anything but invented. See `StreamBody`.
+        max_tokens: None,
+        temperature: None,
     };
     info!(run_id, endpoint = %endpoint.name, model, messages = messages.len(), "remote stream start");
     // The one retry lives in here, so a transient provider fault on any round of
     // any run -- a reply, a job, a sub-agent -- is absorbed before it becomes a
     // failure someone has to hear about.
     let response = send_request(client, endpoint, &body, None).await?;
+    pump_stream(response, run_id, cancelled, on_event).await
+}
 
+/// Reads one provider stream to its end, emitting the answer and the thought.
+///
+/// **Split out because there is a second caller that must agree with the first.**
+/// The app's own runs build a request through [`stream_completion`]; the API
+/// surface builds a deliberately smaller one. Both then face the same provider and
+/// the same SSE dialect, and everything hard lives on this side: a notification
+/// mid-call, a chunk split across a byte boundary, `[DONE]`, a thought that turns
+/// into an answer part-way, and the frame window that keeps a token-per-frame
+/// explosion off the IPC path. A second copy of that parse would be a second set of
+/// answers to the same questions, and the one that drifted would be the one nobody
+/// was looking at.
+///
+/// The four returned values are the tool calls (empty when none were offered), the
+/// answer's text, the provider's figures, and the thought.
+async fn pump_stream(
+    response: reqwest::Response,
+    run_id: &str,
+    cancelled: Arc<AtomicBool>,
+    on_event: &Arc<dyn Fn(ChatEvent) + Send + Sync>,
+) -> Result<(Vec<ToolCall>, String, Value, String), String> {
     let mut bytes = response.bytes_stream();
     let mut byte_buffer = Vec::new();
     let mut event_data = Vec::new();
@@ -1990,7 +2174,7 @@ pub async fn complete_once_raw(
     // Same single retry as the streaming path: a short internal completion can
     // meet a transient provider fault just as a reply can.
     let response = send_request(
-        client,
+        &client,
         endpoint,
         &body,
         // The old per-call client carried this; the shared pool does not, so it
@@ -2022,6 +2206,80 @@ pub async fn complete_once_raw(
         cached_tokens: crate::ai::remote::stream_event::cached_tokens(&payload),
     };
     Ok((content, usage, payload))
+}
+
+/// One streaming completion, with nothing added and nothing remembered.
+///
+/// **This is the stateless twin of [`stream_chat`], and it exists because that one
+/// cannot be made stateless.** `stream_chat` prepends a system block (the user's
+/// instructions, the environment note, the skill catalogue and the learned
+/// profile), builds a tool registry, runs a loop and consults a compaction policy.
+/// Every one of those is right for a conversation in this app and wrong for a
+/// caller that arrived over HTTP with its own messages: an API request that
+/// silently acquired this machine's instructions and skill list would be answering
+/// a different prompt than the one it sent, and a loop over this app's registry
+/// would let a remote caller run tools the app never offered it. A caller's *own*
+/// tools are a different matter: they are forwarded and the calls returned, never
+/// executed here.
+///
+/// So this sends `messages` exactly as given, with the caller's own `tools` and
+/// `tool_choice`, and returns the text and the calls it got. **It never runs a
+/// tool**: the calls go back to the caller, who either executes them and asks again
+/// or hands them to its own user. No session, no transcript, no cache, no gate --
+/// there is nothing here for a permission to protect.
+///
+/// Deltas still arrive through `on_event`, so a caller that wants to relay them as
+/// they go can, and one that wants only the finished text can ignore it. Tool calls
+/// are returned rather than emitted: they are complete values once the stream ends,
+/// and the caller is the one that knows how its transport spells them.
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_once_raw(
+    endpoint: &Endpoint,
+    model: &str,
+    messages: &[Value],
+    tools: Option<&Value>,
+    tool_choice: Option<&Value>,
+    max_tokens: Option<u32>,
+    temperature: Option<f32>,
+    run_id: &str,
+    cancelled: Arc<AtomicBool>,
+    on_event: Arc<dyn Fn(ChatEvent) + Send + Sync>,
+) -> Result<(String, Vec<ToolCall>, Value), String> {
+    let body = StreamBody {
+        model,
+        messages,
+        stream: true,
+        stream_options: StreamOptions {
+            include_usage: true,
+        },
+        // No reasoning level and no stop string: neither was asked for, and a field
+        // the caller never sent is a field the model did not agree to.
+        // `reasoning_effort` in particular is not portable, so it is sent only where
+        // the app itself chose one. The tools *are* passed through: the caller named
+        // them.
+        reasoning_effort: None,
+        reasoning_control: None,
+        tools,
+        tool_choice,
+        stop: None,
+        max_tokens,
+        temperature,
+    };
+    let response = send_request(&http_client(), endpoint, &body, None).await?;
+    let (tool_calls, content, metrics, reasoning) =
+        pump_stream(response, run_id, cancelled, &on_event).await?;
+    // A reasoning model that answered entirely in its thinking has produced no
+    // `content`, and an OpenAI client reads `message.content` -- so the fallback that
+    // `assistant_text` applies to a non-streaming reply is applied here too, rather
+    // than handing back an empty answer from a model that did reply.
+    //
+    // **Never beside a tool call.** The thinking that decided to call a tool is not
+    // an answer, and sending it as the content would put a paragraph the model never
+    // meant to say next to the call it made.
+    if tool_calls.is_empty() && content.trim().is_empty() && !reasoning.trim().is_empty() {
+        return Ok((reasoning, Vec::new(), metrics));
+    }
+    Ok((content, tool_calls, metrics))
 }
 
 /// The text of a non-streaming answer, from whichever field the provider used.
@@ -2178,33 +2436,106 @@ fn base64_byte_len(encoded: &str) -> usize {
     encoded.len().saturating_sub(padding) * 3 / 4
 }
 
+/// One message as the provider receives it.
+///
+/// The two tool fields are carried through rather than dropped: a history built
+/// from stored steps is only useful if the `tool` turn still names the call it
+/// answers. A plain turn is exactly what it always was.
+fn message_value(message: &ChatMessage) -> Value {
+    let mut value = json!({"role": message.role, "content": message.content});
+    if message.tool_calls.is_some() {
+        // A call turn with no prose sends `content: null`, which is the shape
+        // providers expect beside `tool_calls` and the shape the loop already
+        // sends for an empty assistant turn.
+        if message.content.is_empty() {
+            value["content"] = Value::Null;
+        }
+        value["tool_calls"] = message.tool_calls.clone().unwrap_or(Value::Null);
+    }
+    if let Some(id) = &message.tool_call_id {
+        value["tool_call_id"] = Value::String(id.clone());
+    }
+    value
+}
+
+/// One attachment as a content part the provider understands.
+///
+/// Images stay data URLs so a vision model reads the picture; everything else
+/// is decoded text the backend already extracted (a PDF arrives here as the
+/// text its reader pulled out), wrapped with the filename.
+fn attachment_part(name: &str, mime_type: &str, data_base64: &str) -> Result<Value, String> {
+    // The size gate reads the length arithmetic rather than decoding: an image
+    // attachment is never decoded at all, and decoding 10 MB to learn a number
+    // the string already carries was a full copy per send.
+    if base64_byte_len(data_base64) > 15 * 1024 * 1024 {
+        return Err(format!("{name} is larger than 15 MB"));
+    }
+    if matches!(
+        mime_type,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    ) {
+        return Ok(json!({"type":"image_url", "image_url":{"url":format!("data:{};base64,{}", mime_type, data_base64)}}));
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(data_base64)
+        .map_err(|_| format!("Invalid file data for {name}"))?;
+    let text = String::from_utf8(decoded).map_err(|_| format!("{name} is not valid UTF-8"))?;
+    Ok(json!({"type":"text", "text":format!("\n\nAttached file: {}\n```\n{}\n```", name, text)}))
+}
+
 fn prepare_messages(
     messages: &[ChatMessage],
     attachments: &[ChatAttachment],
 ) -> Result<Vec<Value>, String> {
     let last_user_index = messages.iter().rposition(|message| message.role == "user");
-    messages.iter().enumerate().map(|(index, message)| {
-        if Some(index) != last_user_index || attachments.is_empty() {
-            return Ok(json!({"role": message.role, "content": message.content}));
-        }
-        let mut content = vec![json!({"type":"text", "text":message.content})];
-        for attachment in attachments {
-            // The size gate reads the length arithmetic rather than decoding: an
-            // image attachment is never decoded at all, and decoding 10 MB to
-            // learn a number the string already carries was a full copy per send.
-            if base64_byte_len(&attachment.data_base64) > 15 * 1024 * 1024 {
-                return Err(format!("{} is larger than 15 MB", attachment.name));
-            }
-            if matches!(attachment.mime_type.as_str(), "image/png" | "image/jpeg" | "image/webp" | "image/gif") {
-                content.push(json!({"type":"image_url", "image_url":{"url":format!("data:{};base64,{}", attachment.mime_type, attachment.data_base64)}}));
+    messages
+        .iter()
+        .enumerate()
+        .map(|(index, message)| {
+            // Files stored on the message travel with every later turn, so a
+            // PDF read on turn one is still in the prompt on turn three. The
+            // top-level list is the legacy shape a channel still sends: it
+            // belongs to the last user turn only, and is used only when the
+            // message itself carries none.
+            let stored = if !message.attachments.is_empty() {
+                message
+                    .attachments
+                    .iter()
+                    .map(|attachment| {
+                        let data = attachment.data_base64.as_deref().ok_or_else(|| {
+                            format!("Attachment '{}' has no data to send", attachment.name)
+                        })?;
+                        Ok((
+                            attachment.name.as_str(),
+                            attachment.mime_type.as_str(),
+                            data,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?
+            } else if Some(index) == last_user_index {
+                attachments
+                    .iter()
+                    .map(|attachment| {
+                        (
+                            attachment.name.as_str(),
+                            attachment.mime_type.as_str(),
+                            attachment.data_base64.as_str(),
+                        )
+                    })
+                    .collect()
             } else {
-                let decoded = base64::engine::general_purpose::STANDARD.decode(&attachment.data_base64).map_err(|_| format!("Invalid file data for {}", attachment.name))?;
-                let text = String::from_utf8(decoded).map_err(|_| format!("{} is not valid UTF-8", attachment.name))?;
-                content.push(json!({"type":"text", "text":format!("\n\nAttached file: {}\n```\n{}\n```", attachment.name, text)}));
+                Vec::new()
+            };
+            if stored.is_empty() {
+                return Ok(message_value(message));
             }
-        }
-        Ok(json!({"role":message.role, "content":content}))
-    }).collect()
+            let mut content = vec![json!({"type":"text", "text":message.content})];
+            for (name, mime_type, data_base64) in stored {
+                content.push(attachment_part(name, mime_type, data_base64)?);
+            }
+            Ok(json!({"role": message.role, "content": content}))
+        })
+        .collect()
 }
 
 fn emit_status(run_id: &str, status: &str, emit: &Arc<dyn Fn(ChatEvent) + Send + Sync>) {

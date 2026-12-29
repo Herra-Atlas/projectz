@@ -1,12 +1,13 @@
 import { Brain, Globe2, Timer } from "lucide-react";
 import type { SessionStats } from "../../../features/chat/sessionStats";
 import type { ChatSession } from "../../../features/chat/types";
+import { modelLabelFromId, providerName, type ModelNames } from "../../../features/statistics/modelLabels";
 import { Group, Stat, StatGrid } from "../StatGroup";
 
 /** The record's own metadata: what answered, what it looked up, and the flags
     that describe the transcript. Kept off the opening view because none of it
     is a performance figure. */
-export default function AdvancedTab({ session, stats }: { session: ChatSession; stats: SessionStats }) {
+export default function AdvancedTab({ session, stats, names }: { session: ChatSession; stats: SessionStats; names: ModelNames }) {
   return (
     <>
       <Group icon={<Brain size={13} />} title="Models">
@@ -16,9 +17,11 @@ export default function AdvancedTab({ session, stats }: { session: ChatSession; 
           <ul className="space-y-2">
             {stats.models.map((model) => (
               <li key={model} className="flex min-w-0 items-center justify-between gap-3">
-                <span className="truncate text-sm text-[var(--text)]" title={model}>{model}</span>
+                <span className="truncate text-sm text-[var(--text)]" title={model}>{modelLabelFromId(model, names)}</span>
                 {stats.providers.length > 0 && (
-                  <span className="shrink-0 text-[11px] text-[var(--quiet)]">{stats.providers.join(", ")}</span>
+                  <span className="shrink-0 text-[11px] text-[var(--quiet)]">
+                    {stats.providers.map((provider) => providerName(provider, names)).join(", ")}
+                  </span>
                 )}
               </li>
             ))}

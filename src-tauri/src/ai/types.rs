@@ -157,10 +157,43 @@ pub struct ChatAttachment {
     pub data_base64: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// One file attached to a single turn.
+///
+/// Distinct from [`ChatAttachment`] because a conversation stores the metadata
+/// (`id`, `name`, `mime_type`) while the bytes live in `message_attachments`.
+/// `data_base64` is optional: present inline on a fresh send, and filled from
+/// the store by the runtime when an older turn is replayed, so the bytes never
+/// have to be carried through the webview on every turn.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MessageAttachment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+}
+
+/// One turn of a request.
+///
+/// `tool_calls` / `tool_call_id` are what make a stored reply's work replayable
+/// as the protocol it actually was: the assistant turn that asked, then the
+/// `tool` turn that answered. They are optional because every message a caller
+/// builds without tools is still a plain `{role, content}` pair.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
+    #[serde(default)]
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// Files sent with this turn, replayed on every later request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<MessageAttachment>,
 }
 
 /// The run's own ceilings, read once per run from `app.preferences`.

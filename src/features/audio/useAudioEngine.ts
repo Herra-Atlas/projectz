@@ -61,6 +61,8 @@ export type AudioEngine = {
   /** Loads state. Called on mount, after an install and after a download lands. */
   refresh: () => Promise<void>;
   installCatalog: (id: string) => void;
+  /** Replaces the installed audio.cpp engine with the newest release. */
+  updateEngine: () => void;
   installBuiltin: (id: string) => void;
   uninstall: (id: string) => void;
   start: () => Promise<void>;
@@ -180,6 +182,24 @@ export function useAudioEngine(onError: (message: string) => void): AudioEngine 
     [refresh],
   );
 
+  // The update is a replacement on the backend (stop, remove, install newest),
+  // so it rides the same install state and progress bar as a fresh install.
+  // Its id is not a catalog id -- no row carries it -- which is why the page
+  // keys the button on this one value rather than a real release id.
+  const updateEngine = useCallback(() => {
+    setInstalling("audiocpp-update");
+    setProgress(0);
+    void invoke("audio_engine_update")
+      .then(() => refresh())
+      .catch((reason: unknown) =>
+        report.current(`The engine could not be updated: ${String(reason)}`),
+      )
+      .finally(() => {
+        setInstalling(null);
+        setProgress(null);
+      });
+  }, [refresh]);
+
   const installBuiltin = useCallback(
     (id: string) => {
       if (id === "whisper") {
@@ -237,6 +257,7 @@ export function useAudioEngine(onError: (message: string) => void): AudioEngine 
     whisperProgress,
     refresh,
     installCatalog,
+    updateEngine,
     installBuiltin,
     uninstall,
     start,

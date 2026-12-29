@@ -241,6 +241,12 @@ impl Database {
     /// read, the recent conversations are the ones that describe the user as they
     /// are now. A session already read to its end is absent, so "nothing to do" is
     /// an empty list rather than a scan over every message.
+    ///
+    /// A conversation the user opted out of (`excludeTaste`) is skipped here, and
+    /// this is the whole enforcement: the corpus is built from this list, so an
+    /// excluded conversation is never scoped, never batched and never sent to a
+    /// model -- a cloud one included. Filtering at the source rather than in the
+    /// corpus builder means the guarantee holds for every future caller too.
     pub fn taste_pending_sessions(&self, limit: usize) -> Result<Vec<TasteSessionRow>, String> {
         let connection = self.connection.lock().map_err(|error| error.to_string())?;
         let mut statement = connection
@@ -249,6 +255,7 @@ impl Database {
                  FROM sessions s
                  LEFT JOIN taste_sessions t ON t.session_id = s.id
                  WHERE COALESCE(json_extract(s.metadata_json, '$.kind'), 'chat') <> 'subagent'
+                   AND COALESCE(json_extract(s.metadata_json, '$.excludeTaste'), 0) = 0
                    AND EXISTS (
                        SELECT 1 FROM messages m
                        WHERE m.session_id = s.id
@@ -530,6 +537,38 @@ mod tests {
             .taste_messages_after("s1", 1, 100)
             .expect("messages")
             .is_empty());
+    }
+
+    /// A conversation the user opted out of must never be read, whatever else is
+    /// pending -- that is the guarantee the sidebar's toggle makes to them.
+    #[test]
+    fn an_excluded_conversation_is_never_pending() {
+        let database = database();
+        seed_session(
+            &database,
+            "private",
+            "2026-01-02T00:00:00.000Z",
+            &[("user", "here is my password: hunter2")],
+        );
+        seed_session(
+            &database,
+            "ordinary",
+            "2026-01-01T00:00:00.000Z",
+            &[("user", "hello there, I like Rust.")],
+        );
+        database
+            .save_chat_session(&serde_json::json!({
+                "id": "private",
+                "title": "private",
+                "createdAt": "2026-01-02T00:00:00.000Z",
+                "updatedAt": "2026-01-02T00:00:00.000Z",
+                "excludeTaste": true,
+            }))
+            .expect("exclude");
+
+        let pending = database.taste_pending_sessions(10).expect("pending");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, "ordinary");
     }
 
     /// A sub-agent's transcript is the model talking to itself, not the user.

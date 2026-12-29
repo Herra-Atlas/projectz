@@ -164,7 +164,7 @@ impl Database {
     ) -> Result<Vec<Value>, String> {
         let mut statement = connection
             .prepare(
-                "SELECT role,content,model_id,provider_id,metrics_json,reasoning,tool_json,activity_json,hidden \
+                "SELECT role,content,model_id,provider_id,metrics_json,reasoning,tool_json,activity_json,hidden,forgotten,attachments_json \
                  FROM messages WHERE session_id=?1 ORDER BY ordinal",
             )
             .map_err(|error| error.to_string())?;
@@ -185,17 +185,33 @@ impl Database {
                 // Kept in the model's context but not drawn; see the `hidden` note
                 // in the schema. Stored as 0/1 and read back as a plain boolean.
                 let hidden = row.get::<_, Option<i64>>(8)?.unwrap_or(0) != 0;
-                Ok(json!({
+                // Still in the transcript for the reader, no longer sent. The
+                // model sees the same conversation without these turns.
+                let forgotten = row.get::<_, Option<i64>>(9)?.unwrap_or(0) != 0;
+                // Names and kinds of the files sent with this turn; their bytes
+                // are fetched on demand by `read_message_attachment`.
+                let attachments: Option<Value> = row
+                    .get::<_, Option<String>>(10)?
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .filter(|value: &Value| {
+                        value.as_array().is_some_and(|list| !list.is_empty())
+                    });
+                let mut message = json!({
                     "role": row.get::<_, String>(0)?,
                     "content": row.get::<_, String>(1)?,
                     "reasoning": row.get::<_, Option<String>>(5)?,
                     "tool": tool,
                     "activity": activity,
                     "hidden": hidden,
+                    "forgotten": forgotten,
                     "modelId": row.get::<_, Option<String>>(2)?,
                     "providerId": row.get::<_, Option<String>>(3)?,
                     "metrics": metrics,
-                }))
+                });
+                if let (Some(attachments), Some(object)) = (attachments, message.as_object_mut()) {
+                    object.insert("attachments".to_string(), attachments);
+                }
+                Ok(message)
             })
             .map_err(|error| error.to_string())?;
         let mut messages = Vec::new();
@@ -283,6 +299,11 @@ pub fn session_header(row: SessionRow) -> Value {
         "renamed": metadata.get("renamed").and_then(Value::as_bool).unwrap_or(false),
         "renamedByUser": metadata.get("renamedByUser").and_then(Value::as_bool).unwrap_or(false),
         "dotColor": metadata.get("dotColor").and_then(Value::as_str),
+        // The per-conversation taste opt-out. Absent reads as `false`, so a
+        // conversation saved before this existed is still learned from; only an
+        // explicit opt-out takes one out of the learner's reach. The sidebar draws
+        // this as a marking on the row, which is why it travels on the header.
+        "excludeTaste": metadata.get("excludeTaste").and_then(Value::as_bool).unwrap_or(false),
         // Chat or Agent, and how much Agent mode may do. Absent reads as Chat,
         // which is what a conversation saved before these existed should do --
         // the permission level has its own default rather than being stored as a

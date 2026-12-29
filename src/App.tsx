@@ -7,6 +7,7 @@ import NotificationStack from "./features/notifications/NotificationStack";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { NotificationHostProvider } from "./features/notifications/notificationHost";
 import { useCopiedNotification, useNotifications } from "./features/notifications/useNotifications";
+import { useEngineUpdateNotice } from "./features/engines/useEngineUpdateNotice";
 import Sidebar from "./components/Sidebar";
 import TooltipLayer from "./components/TooltipLayer";
 import FindBar from "./components/find/FindBar";
@@ -127,6 +128,9 @@ function AppShell() {
   // detail of the app shell. `App` renders it once and owns the wiring.
   const { notifications, notify, notifyAction, dismiss: dismissNotification, clearKey: clearNotification } = useNotifications();
   const { copiedId: copiedNotificationId, markCopied } = useCopiedNotification();
+  // One background check on launch: names an engine that has a newer release,
+  // exactly where the update button lives (that engine's settings page).
+  useEngineUpdateNotice(notify);
   const [sessionActivity, setSessionActivity] = useState<SessionActivity>({});
   // The conversation the right panel's Overview view is showing, plus a nonce so
   // asking for the same one again still brings the view forward. Held here rather
@@ -683,6 +687,7 @@ function AppShell() {
         onDeleteSession={chat.deleteSession}
         onRenameSession={chat.renameSession}
         onSetDotColor={chat.setSessionDotColor}
+        onSetTasteExcluded={chat.setSessionTasteExcluded}
         onTogglePinned={chat.togglePinned}
         onOpenOverview={handleOpenOverview}
         onSettings={handleOpenSettings}
@@ -924,7 +929,7 @@ function AppShell() {
           onClose={() => setPaletteOpen(false)}
         />
       )}
-      <SettingsModal request={settingsRequest} open={settingsOpen} onClose={() => { setSettingsOpen(false); setSettingsRequest(null); }} onEndpointsChanged={() => setEndpointRefreshKey((key) => key + 1)} preferences={preferences} onPreferencesChange={savePreferences} appearance={appearance} onAppearanceChange={saveAppearance} notify={notify} onOpenSkill={(slug) => { setOpenSkill(slug); setSettingsOpen(false); }} onTasteRun={() => { setTasteRequest({ key: Date.now() }); setSettingsOpen(false); }} />
+      <SettingsModal request={settingsRequest} open={settingsOpen} onClose={() => { setSettingsOpen(false); setSettingsRequest(null); }} onEndpointsChanged={() => setEndpointRefreshKey((key) => key + 1)} preferences={preferences} onPreferencesChange={savePreferences} appearance={appearance} onAppearanceChange={saveAppearance} notify={notify} onNotifyAction={notifyAction} onClearNotification={clearNotification} onOpenSkill={(slug) => { setOpenSkill(slug); setSettingsOpen(false); }} onTasteRun={() => { setTasteRequest({ key: Date.now() }); setSettingsOpen(false); }} />
       <TooltipLayer />
     </div>
   );

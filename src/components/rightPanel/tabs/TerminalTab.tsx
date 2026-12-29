@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Plus, Send, Trash2 } from "lucide-react";
 import type { TerminalSession } from "../../../features/rightPanel/usePanelViews";
+import { TerminalLine } from "./TerminalLine";
 
 const MAX_LINES = 2_000;
 
@@ -14,9 +15,10 @@ type TerminalTabProps = {
   onSelect: (id: string) => void;
   onNew: () => void;
   onClose: (id: string) => void;
+  onOpenUrl: (url: string) => void;
 };
 
-export default function TerminalTab({ sessions, activeId, workspace, onSelect, onNew, onClose }: TerminalTabProps) {
+export default function TerminalTab({ sessions, activeId, workspace, onSelect, onNew, onClose, onOpenUrl }: TerminalTabProps) {
   const [logs, setLogs] = useState<Record<string, string[]>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -107,14 +109,14 @@ export default function TerminalTab({ sessions, activeId, workspace, onSelect, o
       </div>
       {active?.kind === "server" ? (
         <div ref={scrollRef} data-find-scope="" data-find-label="terminal" className="min-h-0 flex-1 overflow-auto bg-[var(--page)] p-3 font-mono text-[11px] leading-5 text-[var(--text)]">
-          {(logs[active.id] ?? []).map((line, index) => <div key={`${index}-${line}`} className="whitespace-pre-wrap break-all">{line}</div>)}
+          {(logs[active.id] ?? []).map((line, index) => <div key={`${index}-${line}`} className="whitespace-pre-wrap break-all"><TerminalLine text={line} onOpenUrl={onOpenUrl} /></div>)}
           {!(logs[active.id]?.length) && (
             <p className="text-[var(--quiet)]">
               {active.id === "audiocpp"
                 ? "Waiting for the audio engine…"
                 : active.id === "speech-model"
                   ? "Waiting for the speech model…"
-                  : "Waiting for llama-server output…"}
+                  : "Waiting…"}
             </p>
           )}
         </div>
@@ -123,7 +125,7 @@ export default function TerminalTab({ sessions, activeId, workspace, onSelect, o
           {/* The log is a find scope; the command form below it is not content,
               and its field is an `<input>`, which the matcher skips anyway. */}
           <div ref={scrollRef} data-find-scope="" data-find-label="terminal" className="min-h-0 flex-1 overflow-auto bg-[var(--page)] p-3 font-mono text-[11px] leading-5 text-[var(--text)]">
-            {(logs[active.id] ?? []).map((line, index) => <div key={`${index}-${line}`} className="whitespace-pre-wrap break-all">{line}</div>)}
+            {(logs[active.id] ?? []).map((line, index) => <div key={`${index}-${line}`} className="whitespace-pre-wrap break-all"><TerminalLine text={line} onOpenUrl={onOpenUrl} /></div>)}
           </div>
           <form onSubmit={(event) => { event.preventDefault(); void runCommand(); }} className="flex shrink-0 items-center gap-2 border-t border-[var(--line)] p-2">
             <span className="font-mono text-[11px] text-[var(--accent)]">PS&gt;</span>

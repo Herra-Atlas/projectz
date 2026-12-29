@@ -54,6 +54,9 @@ pub struct RunningSubAgent {
 pub struct AiRuntime {
     endpoints: Arc<EndpointRegistry>,
     local_models: Arc<LocalModelManager>,
+    /// The second local runtime. Its manager is separate because its program,
+    /// flags and model library are; everything after the HTTP edge is shared.
+    strata: Arc<crate::ai::local::strata::StrataManager>,
     database: Arc<crate::database::Database>,
     active_runs: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
     local_runs: Arc<Mutex<HashSet<String>>>,
@@ -93,6 +96,9 @@ impl AiRuntime {
             local_models: Arc::new(
                 LocalModelManager::new(Arc::clone(&database)).with_engine_dir(engine_dir),
             ),
+            strata: Arc::new(crate::ai::local::strata::StrataManager::new(Arc::clone(
+                &database,
+            ))),
             database,
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             local_runs: Arc::new(Mutex::new(HashSet::new())),
@@ -518,6 +524,33 @@ impl AiRuntime {
             .and_then(serde_json::Value::as_str)
             .filter(|id| !id.trim().is_empty());
         if let Some(local_id) = local_model_id {
+            // Two local runtimes share this selection shape, so the id prefix --
+            // not a second preference field -- says which one a stored selection
+            // means. That keeps the title chain, sub-agent default, vision model
+            // and taste learner working without being told about Strata.
+            if crate::ai::local::strata::models::is_strata_id(local_id) {
+                if !self
+                    .strata
+                    .models()
+                    .iter()
+                    .any(|model| model.prefixed_id() == local_id)
+                {
+                    return Err("Strata model not found".to_string());
+                }
+                let loaded = self
+                    .strata
+                    .status()
+                    .loaded_model_id
+                    .as_deref()
+                    .map(str::to_string);
+                if loaded.as_deref() != Some(local_id) {
+                    return Err("Strata model is not running".to_string());
+                }
+                return self
+                    .strata
+                    .loaded_endpoint()
+                    .ok_or("Strata model is not running".to_string());
+            }
             if !self
                 .local_models
                 .list()
@@ -552,6 +585,16 @@ impl AiRuntime {
 
     pub fn local_models(&self) -> Arc<LocalModelManager> {
         Arc::clone(&self.local_models)
+    }
+
+    /// The Strata runtime.
+    ///
+    /// Exposed beside `local_models` rather than behind a trait: the two
+    /// managers have genuinely different CLIs and model libraries, and the one
+    /// thing they share -- an OpenAI-compatible loopback endpoint -- is the
+    /// `Endpoint` they both produce.
+    pub fn strata(&self) -> Arc<crate::ai::local::strata::StrataManager> {
+        Arc::clone(&self.strata)
     }
 
     /// The saved workspaces and the current selection.
@@ -652,6 +695,11 @@ impl AiRuntime {
     }
 
     pub async fn run_chat(&self, app: &AppHandle, request: ChatRequest) -> ChatResult {
+        // The tool caps, published for this run from the same preference record
+        // the settings page writes. Installation-wide, so every run in the
+        // process agrees; a sub-agent inherits it because it shares the process.
+        let stored = self.database.setting("app.preferences");
+        crate::ai::tools::set_limits(crate::ai::tools::ToolLimits::parse(stored.as_ref()));
         let run_id = request.run_id.clone();
         let session_id = request.session_id.clone();
         let mut seq = 0u64;
@@ -670,9 +718,18 @@ impl AiRuntime {
         };
 
         let is_local = request.local_model;
+        // Strata first: if it is serving, that is the local model the user chose.
+        // The load commands keep only one local runtime loaded, so this cannot be
+        // ambiguous in practice, and a request carries no runtime field.
+        let strata_loaded = if is_local {
+            self.strata.loaded_endpoint()
+        } else {
+            None
+        };
+        let is_strata = strata_loaded.is_some();
         let endpoint = if is_local {
             let err = "Load a local model before starting a chat".to_string();
-            match self.local_models.loaded_endpoint() {
+            match strata_loaded.or_else(|| self.local_models.loaded_endpoint()) {
                 Some((endpoint, _)) => endpoint,
                 None => {
                     emit("failed", Some(err.clone()));
@@ -709,10 +766,22 @@ impl AiRuntime {
             }
         };
 
-        let model = request
-            .model
-            .clone()
-            .unwrap_or_else(|| endpoint.models.first().cloned().unwrap_or_default());
+        let model = if is_strata {
+            // Strata names the model it serves; the composer sends the llama.cpp
+            // alias ("projectz-local") for every local model, and that alias is
+            // not a name this server knows.
+            endpoint
+                .models
+                .first()
+                .cloned()
+                .or_else(|| request.model.clone())
+                .unwrap_or_default()
+        } else {
+            request
+                .model
+                .clone()
+                .unwrap_or_else(|| endpoint.models.first().cloned().unwrap_or_default())
+        };
 
         if model.is_empty() {
             emit("failed", Some("No model selected".to_string()));
@@ -746,7 +815,7 @@ impl AiRuntime {
             .lock()
             .unwrap()
             .insert(run_id.clone(), gate.clone());
-        if is_local {
+        if is_local && !is_strata {
             self.local_runs.lock().unwrap().insert(run_id.clone());
         }
         emit("status", Some("thinking".to_string()));
@@ -764,7 +833,11 @@ impl AiRuntime {
         // amends nothing of.
         let compression = self.compression();
         let limits = self.limits();
-        let local_context_window = self.local_models.context_window();
+        let local_context_window = if is_strata {
+            self.strata.context_window()
+        } else {
+            self.local_models.context_window()
+        };
         let detected_window = if is_local {
             local_context_window
         } else {
@@ -816,7 +889,7 @@ impl AiRuntime {
                 }
                 _ => {}
             }
-            if is_local && ev.kind == "completion_id" {
+            if is_local && !is_strata && ev.kind == "completion_id" {
                 if let Some(completion_id) = ev.text.clone() {
                     emitter.set_local_completion_id(&event_run_id, completion_id);
                 }
@@ -857,7 +930,10 @@ impl AiRuntime {
                 request.reasoning.clone(),
                 request.web_search_enabled,
                 request.mode,
-                is_local,
+                // The llama.cpp fork's reasoning-control extension. False for
+                // Strata: it has no `/control` route, and the `stop` token that
+                // rides on the same switch is the fork's voice marker.
+                is_local && !is_strata,
                 &run_id_clone,
                 session_id.as_deref(),
                 Some(&self.database),

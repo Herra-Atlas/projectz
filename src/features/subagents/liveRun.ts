@@ -144,6 +144,10 @@ export function foldEvent(run: LiveRun, event: AiEvent): void {
           failed: false,
           running: true,
           startedAt: Date.now(),
+          ...(metrics.id ? { id: metrics.id } : {}),
+          ...(metrics.call_arguments ? { arguments: metrics.call_arguments } : {}),
+          ...(typeof metrics.round === "number" ? { round: metrics.round } : {}),
+          ...(typeof metrics.assistant_content === "string" ? { assistantContent: metrics.assistant_content } : {}),
         });
       }
       break;
@@ -158,6 +162,11 @@ export function foldEvent(run: LiveRun, event: AiEvent): void {
         open.failed = metrics.failed === true;
         if (metrics.cached) open.cached = true;
         if (metrics.output) open.output = metrics.output;
+        if (metrics.id) open.id = metrics.id;
+        if (metrics.call_arguments) open.arguments = metrics.call_arguments;
+        if (typeof metrics.round === "number") open.round = metrics.round;
+        if (typeof metrics.assistant_content === "string") open.assistantContent = metrics.assistant_content;
+        if (metrics.context) open.context = metrics.context;
         if (metrics.diff) open.diff = metrics.diff;
         if (metrics.created) open.created = true;
         if (metrics.agent_id) open.agentId = metrics.agent_id;
@@ -176,6 +185,11 @@ export function foldEvent(run: LiveRun, event: AiEvent): void {
           running: false,
           ...(metrics.cached ? { cached: true } : {}),
           ...(metrics.output ? { output: metrics.output } : {}),
+          ...(metrics.id ? { id: metrics.id } : {}),
+          ...(metrics.call_arguments ? { arguments: metrics.call_arguments } : {}),
+          ...(typeof metrics.round === "number" ? { round: metrics.round } : {}),
+          ...(typeof metrics.assistant_content === "string" ? { assistantContent: metrics.assistant_content } : {}),
+          ...(metrics.context ? { context: metrics.context } : {}),
           ...(metrics.diff ? { diff: metrics.diff } : {}),
           ...(metrics.created ? { created: true } : {}),
           ...(metrics.agent_id ? { agentId: metrics.agent_id } : {}),

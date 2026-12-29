@@ -40,30 +40,28 @@ pub fn stored(database: &Database, session_id: &str) -> Vec<Value> {
 /// of the app uses: auto-compression at the configured share of a *measured*
 /// context, or `/compress`.
 pub fn to_messages(stored: &[Value]) -> Vec<ChatMessage> {
-    stored
+    // The channel's narrow view first: ordinary user and assistant turns with
+    // text. Expanding after the filter keeps hidden turns and notices out, while
+    // a reply's tools still replay as the call and result turns they were.
+    let visible: Vec<Value> = stored
         .iter()
-        .filter_map(|message| {
-            let role = message.get("role")?.as_str()?;
+        .filter(|message| {
+            let role = message.get("role").and_then(Value::as_str).unwrap_or_default();
+            if message.get("hidden").and_then(Value::as_bool) == Some(true) {
+                return false;
+            }
             if role != "user" && role != "assistant" {
-                return None;
+                return false;
             }
-            let content = message.get("content")?.as_str()?.trim();
-            if content.is_empty() {
-                return None;
-            }
-            // What the reply's tools returned rides on the reply's own text, so the
-            // next turn can see what the last one did. Derived, never stored, and
-            // identical bytes every turn -- which is what keeps the cached prefix.
-            let content = match (role, message.get("activity")) {
-                ("assistant", Some(activity)) => crate::ai::recap::append(content, activity),
-                _ => content.to_string(),
-            };
-            Some(ChatMessage {
-                role: role.to_string(),
-                content,
-            })
+            message
+                .get("content")
+                .and_then(Value::as_str)
+                .map(|content| !content.trim().is_empty())
+                .unwrap_or(false)
         })
-        .collect()
+        .cloned()
+        .collect();
+    crate::ai::history::expand(&visible)
 }
 
 /// The created-at stamp of a stored session, so a later turn does not move the
@@ -164,13 +162,18 @@ mod tests {
             "role": "assistant",
             "content": "Done.",
             "activity": [
-                { "kind": "tool", "label": "Read file", "detail": "a.rs", "outcome": "3 lines" },
+                { "kind": "tool", "tool": "read_file", "id": "call_1",
+                  "arguments": "{\"path\":\"a.rs\"}", "label": "Read file",
+                  "detail": "a.rs", "outcome": "3 lines", "context": "1 a\n2 b\n3 c" },
             ],
         })];
         let sent = to_messages(&stored);
-        assert_eq!(sent.len(), 1);
-        assert!(sent[0].content.contains("[What I did in that reply]"));
-        assert!(sent[0].content.contains("- Read file: a.rs"));
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[0].role, "assistant");
+        assert!(sent[0].tool_calls.is_some());
+        assert_eq!(sent[1].role, "tool");
+        assert_eq!(sent[1].content, "1 a\n2 b\n3 c");
+        assert_eq!(sent[2].content, "Done.");
     }
 
     /// **The write-back is the stored record, not the request view.** A field this

@@ -191,6 +191,18 @@ pub async fn forget(server_id: &str) {
     connections().lock().await.remove(server_id);
 }
 
+/// Drops every connection and reconnects from scratch.
+///
+/// A connection captures its proxy environment when it is created (an HTTP
+/// client is built once, a child process inherits its env once), so a change
+/// to the Tor policy cannot reach a live server without this. `refresh` alone
+/// keeps existing connections; this is the explicit "re-read the network
+/// policy" path used when the Tor settings change.
+pub async fn reset(database: &Database) -> Vec<McpServerView> {
+    connections().lock().await.clear();
+    refresh(database).await
+}
+
 /// Reaches a server, starting it if this is the first time.
 ///
 /// A failure on a connection that already existed is retried once with a fresh

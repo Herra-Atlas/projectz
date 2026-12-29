@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { formatTimestamp, formatTokens } from "../../features/chat/sessionStats";
-import { isLocalUsage, modelLabel, providerLabel, type ModelNames } from "../../features/statistics/modelLabels";
+import { DELETED_PROVIDER, isLocalUsage, modelLabel, providerLabel, type ModelNames } from "../../features/statistics/modelLabels";
 import { useTableSort, type SortDirection } from "../../features/statistics/tableSort";
 import type { ModelUsage, SessionUsage } from "../../features/statistics/types";
 
@@ -123,8 +123,12 @@ export function modelGroups(models: ModelUsage[], names: ModelNames): ModelGroup
 
   const groups: ModelGroup[] = [{ label: "All", models }];
   if (local.length > 0) groups.push({ label: "Local", models: local });
-  for (const [id, rows] of [...byProvider.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    groups.push({ label: names.providers.get(id) ?? id, models: rows });
+  const providerIds = [...byProvider.keys()].sort((a, b) => a.localeCompare(b));
+  const deletedCount = providerIds.filter((id) => !names.providers.has(id)).length;
+  for (const id of providerIds) {
+    const known = names.providers.get(id);
+    const label = known ?? (deletedCount > 1 ? `${DELETED_PROVIDER} (${id.slice(0, 8)})` : DELETED_PROVIDER);
+    groups.push({ label, models: byProvider.get(id) ?? [] });
   }
   return groups;
 }
@@ -204,7 +208,8 @@ export function SessionTable({
 }) {
   const columns = {
     messages: (row: SessionUsage) => row.message_count,
-    tokens: (row: SessionUsage) => row.prompt_tokens + row.completion_tokens,
+    tokens_used: (row: SessionUsage) => row.prompt_tokens + row.completion_tokens,
+    context: (row: SessionUsage) => row.context_tokens,
     started: (row: SessionUsage) => new Date(row.created_at).getTime(),
   } as const;
   const { rows, toggle, directionFor } = useTableSort<SessionUsage, keyof typeof columns>(sessions, columns, { column: "started", direction: "desc" });
@@ -213,10 +218,11 @@ export function SessionTable({
   }
   return (
     <UsageTable<keyof typeof columns>
-      head={["Conversation", "Messages", "Tokens", "Started"]}
+      head={["Conversation", "Messages", "Tokens used", "Context", "Started"]}
       sortable={[
         { key: "messages", label: "Messages" },
-        { key: "tokens", label: "Tokens" },
+        { key: "tokens_used", label: "Tokens used" },
+        { key: "context", label: "Context" },
         { key: "started", label: "Started" },
       ]}
       directionFor={directionFor}
@@ -224,7 +230,6 @@ export function SessionTable({
       caption="Conversations in this period"
     >
       {rows.map((session) => {
-        const total = session.prompt_tokens + session.completion_tokens;
         return (
           <tr key={session.id} className="border-b border-[var(--line)] last:border-b-0">
             <th scope="row" className="max-w-0 px-4 py-2 font-normal">
@@ -242,7 +247,8 @@ export function SessionTable({
               )}
             </th>
             <td className="px-4 py-2 text-right tabular-nums text-[var(--muted)]">{session.message_count.toLocaleString()}</td>
-            <td className="px-4 py-2 text-right tabular-nums text-[var(--text)]">{formatTokens(total)}</td>
+            <td className="px-4 py-2 text-right tabular-nums text-[var(--text)]">{formatTokens(session.prompt_tokens + session.completion_tokens)}</td>
+            <td className="px-4 py-2 text-right tabular-nums text-[var(--muted)]">{formatTokens(session.context_tokens)}</td>
             <td className="px-4 py-2 text-right text-[var(--quiet)]">{formatTimestamp(session.created_at)}</td>
           </tr>
         );

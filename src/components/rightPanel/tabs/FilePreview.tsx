@@ -9,6 +9,7 @@ import ImagePreview from "./preview/ImagePreview";
 import PdfPreview from "./preview/PdfPreview";
 import DocxPreview from "./preview/DocxPreview";
 import SheetPreview from "./preview/SheetPreview";
+import ModelPreview from "./preview/ModelPreview";
 
 /**
  * One open file: back control, name, and its source or preview.
@@ -21,9 +22,10 @@ import SheetPreview from "./preview/SheetPreview";
  *
  * **Two families of file.** Text is edited, and its preview is a second view of
  * the same bytes -- that is the toggle, and Markdown, HTML and SVG are what it is
- * for. A picture, a PDF, a Word document and a spreadsheet are *drawn*: there is
- * no text to edit, so the editor is not engaged, no Source toggle is offered, and
- * the renderer has the whole panel. See [`isRenderedOnly`].
+ * for. A picture, a PDF, a Word document, a spreadsheet and a 3D model are
+ * *drawn*: there is no text to edit, so the editor is not engaged, no Source
+ * toggle is offered, and the renderer has the whole panel. See
+ * [`isRenderedOnly`].
  */
 
 type FilePreviewProps = {
@@ -138,6 +140,7 @@ export default function FilePreview({ entry, workspace, skill = null, onBack, on
     if (kind === "pdf") return <PdfPreview path={entry.path} skill={skill} />;
     if (kind === "docx") return <DocxPreview path={entry.path} skill={skill} />;
     if (kind === "xlsx") return <SheetPreview path={entry.path} skill={skill} />;
+    if (kind === "model") return <ModelPreview path={entry.path} skill={skill} />;
 
     if (text === undefined) {
       if (error) return <p className="px-3 py-2 text-xs text-[var(--danger)]">{error}</p>;

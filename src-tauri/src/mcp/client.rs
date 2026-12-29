@@ -77,7 +77,7 @@ impl Connection {
     /// Connects and completes the handshake.
     pub async fn start(server: &McpServer) -> Result<Self, String> {
         let mut transport = if is_url(&server.command) {
-            Transport::Http(HttpTransport::new(server))
+            Transport::Http(HttpTransport::new(server)?)
         } else {
             Transport::Process(ProcessTransport::start(server).await?)
         };
@@ -246,14 +246,14 @@ struct HttpTransport {
 }
 
 impl HttpTransport {
-    fn new(server: &McpServer) -> Self {
-        Self {
-            client: reqwest::Client::new(),
+    fn new(server: &McpServer) -> Result<Self, String> {
+        Ok(Self {
+            client: crate::network::client::build(crate::network::Scope::Mcp)?,
             url: server.command.trim().to_string(),
             key: server.key.trim().to_string(),
             session: None,
             next_id: 1,
-        }
+        })
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
@@ -437,6 +437,11 @@ fn spawn(server: &McpServer) -> Result<Child, String> {
         // PATH is applied here too, before the server's own environment, so a
         // user who set `PATH` for this server still wins.
         crate::child::hide_console_async(&mut command);
+        // Applied before the server's own env so a server-specific entry still
+        // wins, the same order the PATH comment above describes.
+        for (name, value) in crate::network::client::child_env(crate::network::Scope::Mcp) {
+            command.env(name, value);
+        }
         for (name, value) in &server.env {
             command.env(name, value);
         }

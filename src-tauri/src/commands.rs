@@ -14,33 +14,17 @@ use crate::ai::types::ChatRequest;
 use crate::database::jobs::{Job, JobRun, NewJob};
 use crate::database::Database;
 
-/// Adds each reply's record of its tools to its text, before a send.
+/// The turns a request is sent as: every past reply's tools replayed as the
+/// assistant call and `tool` result turns they actually were.
 ///
-/// The chat view used to do this in TypeScript; a job and a message from a phone had
-/// no copy, so they remembered what they said and not what they saw. One
-/// implementation means the bytes are identical whichever door the run came through,
-/// which is exactly what the provider's cached prefix needs.
+/// The chat view, a job and a message from a phone all come through here, so
+/// their cached prefixes stay identical. Nothing is appended to a reply's text --
+/// the model sees a protocol rather than prose it might imitate in its answer.
 #[tauri::command]
-pub fn ai_recap_messages(messages: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
-    messages
-        .into_iter()
-        .map(|mut message| {
-            let recap = {
-                let content = message
-                    .get("content")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default();
-                match message.get("activity") {
-                    Some(activity) => crate::ai::recap::append(content, activity),
-                    None => content.to_string(),
-                }
-            };
-            if let Some(object) = message.as_object_mut() {
-                object.insert("content".into(), serde_json::Value::String(recap));
-            }
-            message
-        })
-        .collect()
+pub fn ai_tool_history_messages(
+    messages: Vec<serde_json::Value>,
+) -> Vec<crate::ai::types::ChatMessage> {
+    crate::ai::history::expand(&messages)
 }
 
 #[tauri::command]
@@ -274,6 +258,46 @@ pub async fn messaging_save_channel(
     Ok(view)
 }
 
+/// What the API page draws.
+///
+/// Includes the address a client is configured with, so the page never has to build
+/// one: the loopback address depends on a port constant the backend owns, and the
+/// public one on whether the custom endpoint is up.
+#[tauri::command]
+pub fn api_status(api: State<'_, std::sync::Arc<crate::api::Api>>) -> crate::api::ApiStatus {
+    api.status()
+}
+
+/// Applies one save from the API page and answers with what was stored.
+///
+/// The reply may carry `createdToken` exactly once: a key is shown in the state that
+/// minted it, and the record keeps only a digest. A page that was reloaded cannot
+/// recover it, which is the property that makes storing a digest worth anything.
+#[tauri::command]
+pub fn api_save(
+    api: State<'_, std::sync::Arc<crate::api::Api>>,
+    input: crate::api::SaveInput,
+) -> Result<crate::api::ApiStatus, String> {
+    api.save(input)
+}
+
+/// The custom endpoint's state: its name, its certificate and where it answers.
+#[tauri::command]
+pub fn endpoint_status(
+    endpoint: State<'_, std::sync::Arc<crate::endpoint::Endpoint>>,
+) -> crate::endpoint::EndpointStatus {
+    endpoint.status()
+}
+
+/// Applies one save from the custom endpoint page.
+#[tauri::command]
+pub fn endpoint_save(
+    endpoint: State<'_, std::sync::Arc<crate::endpoint::Endpoint>>,
+    input: crate::endpoint::SaveInput,
+) -> Result<crate::endpoint::EndpointStatus, String> {
+    endpoint.save(input)
+}
+
 #[tauri::command]
 pub async fn database_initialize(
     app: AppHandle,
@@ -284,6 +308,14 @@ pub async fn database_initialize(
         serde_json::json!({"phase":"database","message":"Checking database","progress":12}),
     );
     runtime.database().initialize()?;
+    // A fresh database had no `settings` table when setup read the policy, so
+    // re-read it now that migrations have run and start Tor if it was left on.
+    let tor_settings = crate::network::settings::load(runtime.database().as_ref());
+    if tor_settings.enabled && crate::network::tor::is_installed() {
+        if let Err(error) = crate::network::tor::start().await {
+            tracing::warn!("Tor did not start: {error}");
+        }
+    }
     // The taste tables exist only once the migration has run, so the prompt cache
     // primed during setup could not have read them. Prime it again now.
     crate::taste::refresh_prompt_cache(&runtime.database());
@@ -941,7 +973,7 @@ pub fn ai_prompt_breakdown(runtime: State<'_, AiRuntime>, mode: String) -> Vec<P
 /// The only bucket expressions the statistics page may request.
 ///
 /// `src/features/statistics/timeframes.ts`, which supplies these literals.
-const TIMEFRAME_BUCKETS: &[&str] = &[
+pub(crate) const TIMEFRAME_BUCKETS: &[&str] = &[
     "substr(created_at,1,13)",
     "substr(created_at,1,10)",
     "substr(created_at,1,7)",
@@ -1050,6 +1082,22 @@ pub fn read_chat_attachment(path: String) -> Result<crate::ai::types::ChatAttach
         mime_type: mime_type.to_string(),
         data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
     })
+}
+
+/// The bytes behind a stored attachment, for a preview in the chat view.
+///
+/// The transcript row carries metadata only, so an image reopened in a later
+/// session is drawn from the payload fetched here rather than from the
+/// transcript load.
+#[tauri::command]
+pub fn read_message_attachment(
+    runtime: State<'_, AiRuntime>,
+    id: String,
+) -> Result<crate::ai::types::ChatAttachment, String> {
+    runtime
+        .database()
+        .read_message_attachment(&id)?
+        .ok_or_else(|| "Attachment is no longer available".to_string())
 }
 
 /// The host an icon is looked for on, for a URL.
@@ -1605,6 +1653,12 @@ pub fn local_runtime_settings(
     runtime: State<'_, AiRuntime>,
     model_id: String,
 ) -> crate::ai::local::LocalRuntimeSettings {
+    if crate::ai::local::strata::models::is_strata_id(&model_id) {
+        // The composer's context ring speaks one settings shape. A Strata model
+        // answers with the two figures it owns -- the window and the request
+        // slots -- rather than teaching the ring about a second struct.
+        return strata_as_llama_settings(&runtime.strata().settings(&model_id));
+    }
     runtime.local_models().runtime_settings(&model_id)
 }
 
@@ -1620,6 +1674,12 @@ pub async fn local_runtime_estimate(
     model_id: String,
     settings: crate::ai::local::LocalRuntimeSettings,
 ) -> Result<crate::ai::local::memory::MemoryEstimate, String> {
+    if crate::ai::local::strata::models::is_strata_id(&model_id) {
+        return Err(
+            "Strata fits the model itself; use its plan on the Strata page to see what will load."
+                .to_string(),
+        );
+    }
     let manager = runtime.local_models();
     tauri::async_runtime::spawn_blocking(move || {
         let Some(model) = manager.model(&model_id) else {
@@ -1697,6 +1757,20 @@ pub fn local_runtime_settings_save(
     model_id: String,
     mut settings: crate::ai::local::LocalRuntimeSettings,
 ) -> Result<crate::ai::local::LocalRuntimeSettings, String> {
+    if crate::ai::local::strata::models::is_strata_id(&model_id) {
+        // Only the two figures that exist in both shapes are written back; the
+        // rest of the llama.cpp flag surface has no Strata counterpart, and the
+        // Strata page owns those options.
+        let mut current = runtime.strata().settings(&model_id);
+        current.context = settings.context.to_string();
+        current.parallel = Some(settings.parallel.max(1));
+        let saved = runtime.strata().save_settings(&model_id, current)?;
+        let _ = app.emit(
+            "local-model-event",
+            serde_json::json!({"kind": "settings", "modelId": model_id, "backend": "strata"}),
+        );
+        return Ok(strata_as_llama_settings(&saved));
+    }
     // The app has to know where its server is and which model it loaded, so a
     // custom list may not touch those four flags. Caught here rather than when the
     // server fails to answer, where the cause would be a mystery.
@@ -1780,6 +1854,12 @@ pub fn local_model_engine_set(
     model_id: String,
     engine_id: String,
 ) -> Result<(), String> {
+    if crate::ai::local::strata::models::is_strata_id(&model_id) {
+        return Err(
+            "Strata supplies its own engine; choose another runtime from the Strata page instead."
+                .to_string(),
+        );
+    }
     crate::ai::local::engines::require_installed(&app, &engine_id)?;
     runtime
         .local_models()
@@ -1792,10 +1872,17 @@ pub fn local_model_engine_set(
 pub async fn local_models_list(
     runtime: State<'_, AiRuntime>,
 ) -> Result<Vec<crate::ai::local::LocalModel>, String> {
-    let manager = runtime.local_models();
-    tauri::async_runtime::spawn_blocking(move || manager.list())
-        .await
-        .map_err(|error| format!("The model list stopped unexpectedly: {error}"))
+    // Both local runtimes, as one list. The model switcher, the launch-on-send
+    // path and the models page already read this command, so a Strata row is a
+    // local model with a different `runtime` label rather than a second picker.
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut models = runtime.local_models().list();
+        models.extend(runtime.strata().local_rows());
+        models
+    })
+    .await
+    .map_err(|error| format!("The model list stopped unexpectedly: {error}"))
 }
 
 #[tauri::command]
@@ -1823,30 +1910,80 @@ pub async fn local_models_add_many(
 
 #[tauri::command]
 pub fn local_models_remove(runtime: State<'_, AiRuntime>, id: String) -> Result<(), String> {
+    if crate::ai::local::strata::models::is_strata_id(&id) {
+        return runtime.strata().remove_model(&id);
+    }
     runtime.local_models().remove(&id)
+}
+
+/// Every local model name the database has seen, including deleted rows.
+///
+/// The statistics page resolves model ids from old messages; keeping the names
+/// here means deleting a model from the picker does not turn its history into a
+/// bare UUID.
+#[tauri::command]
+pub fn local_model_name_history(
+    runtime: State<'_, AiRuntime>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    runtime.database().local_model_name_history()
 }
 
 #[tauri::command]
 pub fn local_model_select(runtime: State<'_, AiRuntime>, id: String) -> Result<(), String> {
+    if crate::ai::local::strata::models::is_strata_id(&id) {
+        return runtime.strata().select(&id);
+    }
     runtime.local_models().select(&id)
 }
 
 #[tauri::command]
-pub fn local_model_status(runtime: State<'_, AiRuntime>) -> crate::ai::local::LocalRuntimeStatus {
+pub fn local_model_status(
+    runtime: State<'_, AiRuntime>,
+) -> crate::ai::local::LocalRuntimeStatus {
+    // One status shape for both runtimes. The id prefix is what tells the window
+    // which backend a loaded model belongs to, so the existing listeners and the
+    // composer's context ring keep working unchanged.
+    if runtime.strata().active() {
+        let status = runtime.strata().status();
+        return crate::ai::local::LocalRuntimeStatus {
+            loaded_model_id: status.loaded_model_id,
+            loading_model_id: status.loading_model_id,
+            selected_model_id: status.selected_model_id,
+            base_url: status.base_url,
+            started_at: status.started_at,
+        };
+    }
     runtime.local_models().status()
 }
 
 #[tauri::command]
 pub fn local_model_logs(runtime: State<'_, AiRuntime>) -> Vec<String> {
+    // The terminal panel asks this one question, so the active runtime's log is
+    // the answer -- the panel does not need to know which program produced it.
+    if runtime.strata().active() {
+        return runtime.strata().logs();
+    }
     runtime.local_models().server_logs()
 }
 
 #[tauri::command]
-pub fn local_model_load(
+pub async fn local_model_load(
     app: AppHandle,
     runtime: State<'_, AiRuntime>,
     id: String,
 ) -> Result<(), String> {
+    if crate::ai::local::strata::models::is_strata_id(&id) {
+        // One local chat model at a time: the llama.cpp server is this app's own
+        // process, so unloading it is safe. The Strata manager emits its own
+        // `loading` event, with its own progress stream.
+        runtime.local_models().unload();
+        return runtime.strata().load(app, &id).await;
+    }
+    // A llama.cpp model takes the selection back from Strata. A launch this app
+    // started is stopped (draining can take a few seconds, hence off-thread); a
+    // server it only adopted is detached.
+    let strata = runtime.strata();
+    let _ = tauri::async_runtime::spawn_blocking(move || strata.release()).await;
     app.emit(
         "local-model-event",
         serde_json::json!({"kind": "loading", "modelId": id}),
@@ -1881,10 +2018,36 @@ pub fn local_model_load(
 /// holding two gigabytes -- which is exactly what a user sees as "it did not
 /// unload, I had to kill it in Task Manager".
 #[tauri::command]
-pub async fn local_model_unload(runtime: State<'_, AiRuntime>) -> Result<(), String> {
+pub async fn local_model_unload(
+    app: AppHandle,
+    runtime: State<'_, AiRuntime>,
+) -> Result<(), String> {
+    // Strata first: it runs `strata launch --stop` when this app started the
+    // launch, which drains the engine and its Python control process. A server
+    // adopted from the user's own Strata app is only detached.
+    if runtime.strata().active() {
+        let manager = runtime.strata();
+        let handle = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || manager.stop(&handle)).await;
+    }
     runtime.local_models().unload();
     crate::audio::speech::stop().await;
     Ok(())
+}
+
+/// The two shapes' common ground, as the llama.cpp settings type.
+///
+/// A Strata model's window and slot count are the only figures the composer and
+/// the chat page read, so this is what makes one ring work for both runtimes.
+/// Everything else stays at its llama.cpp default and is never shown for a
+/// Strata model.
+fn strata_as_llama_settings(
+    settings: &crate::ai::local::strata::StrataLaunchSettings,
+) -> crate::ai::local::LocalRuntimeSettings {
+    let mut mapped = crate::ai::local::LocalRuntimeSettings::default();
+    mapped.context = u32::try_from(settings.context_tokens()).unwrap_or(u32::MAX);
+    mapped.parallel = settings.parallel.unwrap_or(1).max(1);
+    mapped
 }
 
 #[cfg(test)]

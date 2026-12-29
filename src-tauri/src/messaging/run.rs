@@ -239,11 +239,29 @@ async fn converse(
     // the model never saw.
     let mut stored = session::stored(database, &session_id);
     let mut messages = session::to_messages(&stored);
+    // Files sent with this turn stay with it, so the next message -- from the
+    // app or from the phone -- still has the document in context.
+    let attachments: Vec<crate::ai::types::MessageAttachment> = prepared
+        .attachments
+        .iter()
+        .map(|attachment| crate::ai::types::MessageAttachment {
+            id: Some(uuid::Uuid::new_v4().to_string()),
+            name: attachment.name.clone(),
+            mime_type: attachment.mime_type.clone(),
+            data_base64: Some(attachment.data_base64.clone()),
+        })
+        .collect();
     messages.push(ChatMessage {
         role: "user".to_string(),
         content: prepared.prompt,
+        attachments: attachments.clone(),
+        ..Default::default()
     });
-    stored.push(serde_json::json!({ "role": "user", "content": prepared.stored }));
+    let mut stored_user = serde_json::json!({ "role": "user", "content": prepared.stored });
+    if !attachments.is_empty() {
+        stored_user["attachments"] = serde_json::to_value(&attachments).unwrap_or_default();
+    }
+    stored.push(stored_user);
 
     let turn = Turn {
         session_id,

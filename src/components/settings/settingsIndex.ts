@@ -135,6 +135,12 @@ const PAGES: IndexPage[] = [
       { anchor: "mainModel.context", label: "Context window override", keywords: ["context window", "override", "tokens"] },
       { anchor: "mainModel.messaging", label: "Messaging models", keywords: ["telegram model", "messaging", "chat app", "fallback", "chain"] },
       { anchor: "mainModel.steps", label: "Step limit", keywords: ["turn limit", "tool rounds", "steps", "budget"] },
+      {
+        anchor: "mainModel.toolLimits",
+        label: "Tool limits",
+        view: "toolLimits",
+        keywords: ["file read", "terminal", "output", "characters", "lines", "truncate", "tool result", "context size"],
+      },
     ],
   },
   {
@@ -302,6 +308,89 @@ const PAGES: IndexPage[] = [
     ],
   },
   {
+    view: "api",
+    name: "API",
+    entries: [
+      {
+        anchor: "api.url",
+        label: "Client base URL",
+        keywords: ["api", "openai", "endpoint", "base url", "client", "local", "public"],
+      },
+      {
+        anchor: "api.keys",
+        label: "Keys",
+        keywords: ["api key", "token", "bearer", "hermes", "scope", "models", "revoke", "create"],
+      },
+      {
+        anchor: "api.local",
+        label: "Allow clients on this computer",
+        keywords: ["loopback", "local", "127.0.0.1", "same machine"],
+      },
+      {
+        anchor: "api.models",
+        label: "Answer GET /v1/models",
+        keywords: ["models list", "discovery", "openai compatible"],
+      },
+    ],
+  },
+  {
+    view: "customEndpoint",
+    name: "Custom endpoint",
+    entries: [
+      {
+        anchor: "endpoint.host",
+        label: "Custom domain",
+        keywords: ["domain", "hostname", "dns", "custom endpoint", "public address", "pixo"],
+      },
+      {
+        anchor: "endpoint.tls",
+        label: "Serve over HTTPS",
+        keywords: ["https", "tls", "certificate", "ssl", "secure"],
+      },
+      {
+        anchor: "endpoint.request",
+        label: "Certificate",
+        keywords: ["certificate", "lets encrypt", "acme", "request", "renew", "expired"],
+      },
+      {
+        anchor: "endpoint.email",
+        label: "Contact address",
+        keywords: ["email", "lets encrypt", "renewal", "contact"],
+      },
+    ],
+  },
+  {
+    view: "tor",
+    name: "Tor",
+    entries: [
+      {
+        anchor: "tor.install",
+        label: "Tor runtime",
+        keywords: ["tor", "vpn", "install", "download", "expert bundle", "proxy"],
+      },
+      {
+        anchor: "tor.enabled",
+        label: "Route through Tor",
+        keywords: ["tor", "vpn", "proxy", "privacy", "anonymous", "on", "off", "socks"],
+      },
+      {
+        anchor: "tor.web",
+        label: "Web tools",
+        keywords: ["tor", "search", "web search", "web fetch", "web_fetch", "page", "browse"],
+      },
+      {
+        anchor: "tor.mcp",
+        label: "MCP servers",
+        keywords: ["tor", "mcp", "tools", "server", "proxy"],
+      },
+      {
+        anchor: "tor.providers",
+        label: "AI providers",
+        keywords: ["tor", "provider", "model", "chat", "api", "proxy"],
+      },
+    ],
+  },
+  {
     view: "local",
     name: "Local models",
     entries: [
@@ -314,6 +403,37 @@ const PAGES: IndexPage[] = [
     name: "Engines",
     entries: [
       { anchor: "engines.list", label: "Engines", keywords: ["llama.cpp", "runtime", "engine", "version", "install"] },
+      {
+        anchor: "engines.strata",
+        label: "Strata",
+        keywords: ["strata", "engine", "runtime", "install", "update", "version", "local model"],
+      },
+    ],
+  },
+  {
+    view: "strata",
+    name: "Strata",
+    entries: [
+      {
+        anchor: "strata.context",
+        label: "Strata context",
+        keywords: ["strata", "context", "window", "tokens", "kv", "memory"],
+      },
+      {
+        anchor: "strata.leaveRoom",
+        label: "Leave room for other work",
+        keywords: ["strata", "performance", "ram", "memory", "full performance", "work"],
+      },
+      {
+        anchor: "strata.port",
+        label: "Strata port",
+        keywords: ["strata", "port", "43137", "localhost"],
+      },
+      {
+        anchor: "strata.models",
+        label: "Strata model folders",
+        keywords: ["strata", "models", "folder", "gguf", "library", "add model"],
+      },
     ],
   },
   {

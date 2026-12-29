@@ -19,12 +19,15 @@ export function DownloadRow({
   installed,
   job,
   disabled,
+  dim,
   onDownload,
 }: {
   file: DownloadFile;
   installed: boolean;
   job: DownloadJob | undefined;
   disabled: boolean;
+  /** Fades a row the page cannot verify, so it reads as a cautious extra. */
+  dim?: boolean;
   onDownload: () => void;
 }) {
   const running = job?.state === "running";
@@ -33,7 +36,7 @@ export function DownloadRow({
     job && job.total ? Math.min(100, Math.round((job.received / job.total) * 100)) : null;
 
   return (
-    <div className="relative px-4 py-2.5">
+    <div className={`relative px-4 py-2.5 ${dim ? "opacity-60" : ""}`}>
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
           <h4 className="truncate text-[13px] font-medium text-[var(--text)]" title={file.path}>

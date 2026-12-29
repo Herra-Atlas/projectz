@@ -32,6 +32,11 @@ pub struct SessionUsage {
     pub message_count: i64,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
+    /// The conversation size when its latest reply started, in tokens.
+    ///
+    /// Read from the latest assistant message rather than summed: the
+    /// conversations table shows where the context stood, not what it spent.
+    pub context_tokens: i64,
 }
 
 /// A model (or local alias) with the replies it produced.
@@ -125,6 +130,22 @@ pub struct UsageReport {
     pub taste_models: Vec<ModelUsage>,
     /// Taste's per-model, per-bucket tokens, for the taste series view.
     pub taste_timeline: Vec<ModelBucket>,
+    /// What the OpenAI-compatible endpoint spent over the period.
+    ///
+    /// Kept apart from the conversation figures for the same reason taste's are:
+    /// these are requests exchanged with a client, not conversations anyone can
+    /// open, and a total that quietly included them would answer a different
+    /// question.
+    pub api_prompt_tokens: i64,
+    pub api_completion_tokens: i64,
+    pub api_total_tokens: i64,
+    /// How many requests the endpoint answered. Counted rather than derived,
+    /// because a failed request still happened and spent the machine's time.
+    pub api_requests: i64,
+    /// The API's models with their own figures, busiest first.
+    pub api_models: Vec<ModelUsage>,
+    /// The API's per-model, per-bucket tokens, for its series view.
+    pub api_timeline: Vec<ModelBucket>,
     /// Tool calls made in the period, busiest first, counted from the steps the
     /// run recorded rather than from message rows.
     pub tools: Vec<ToolUsage>,
@@ -454,7 +475,20 @@ pub fn build_report(
             "SELECT s.id, s.title, s.created_at,
                     (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
                     COALESCE(s.prompt_tokens, 0),
-                    COALESCE(s.completion_tokens, 0)
+                    COALESCE(s.completion_tokens, 0),
+                    COALESCE((
+                        SELECT CASE
+                            WHEN m.metrics_json IS NOT NULL
+                                 AND json_valid(m.metrics_json)
+                                 AND json_extract(m.metrics_json, '$.context_tokens') IS NOT NULL
+                            THEN CAST(json_extract(m.metrics_json, '$.context_tokens') AS INTEGER)
+                            ELSE COALESCE(m.prompt_tokens, 0)
+                        END
+                        FROM messages m
+                        WHERE m.session_id = s.id AND m.role = 'assistant'
+                        ORDER BY m.created_at DESC, m.rowid DESC
+                        LIMIT 1
+                    ), 0)
              FROM sessions s
              WHERE s.created_at >= ?1
              ORDER BY s.created_at DESC",
@@ -469,6 +503,7 @@ pub fn build_report(
                 message_count: sum_or_zero(row, 3)?,
                 prompt_tokens: sum_or_zero(row, 4)?,
                 completion_tokens: sum_or_zero(row, 5)?,
+                context_tokens: sum_or_zero(row, 6)?,
             })
         })
         .map_err(|error| error.to_string())?
@@ -632,6 +667,88 @@ pub fn build_report(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
 
+    // What the OpenAI-compatible endpoint spent, from its own table.
+    //
+    // Apart from the conversation figures for the same reason taste's are: these
+    // are requests exchanged with a client, not conversations anyone can open, and
+    // a total that quietly folded them in would answer a different question. A
+    // failed request still counts as a request and contributes no tokens; it did
+    // happen, and a run of failures is what a reader wants to see.
+    let (api_prompt_tokens, api_completion_tokens, api_requests) = connection
+        .query_row(
+            "SELECT COALESCE(SUM(prompt_tokens), 0),
+                    COALESCE(SUM(completion_tokens), 0),
+                    COUNT(*)
+             FROM api_usage WHERE created_at >= ?1",
+            params![since],
+            |row| {
+                Ok((
+                    sum_or_zero(row, 0)?,
+                    sum_or_zero(row, 1)?,
+                    sum_or_zero(row, 2)?,
+                ))
+            },
+        )
+        .map_err(|error| error.to_string())?;
+
+    let mut api_model_statement = connection
+        .prepare(
+            "SELECT model_id, COALESCE(provider_id, ''), COUNT(*),
+                    COUNT(*),
+                    COALESCE(SUM(prompt_tokens), 0),
+                    COALESCE(SUM(completion_tokens), 0)
+             FROM api_usage
+             WHERE created_at >= ?1 AND model_id <> ''
+             GROUP BY model_id, provider_id
+             ORDER BY COUNT(*) DESC",
+        )
+        .map_err(|error| error.to_string())?;
+    let api_models = api_model_statement
+        .query_map(params![since], |row| {
+            Ok(ModelUsage {
+                model_id: row.get(0)?,
+                provider_id: row.get(1)?,
+                replies: sum_or_zero(row, 2)?,
+                // One call, one request: this surface has no tool loop to add
+                // rounds to a reply, so replies and requests are the same count.
+                requests: sum_or_zero(row, 3)?,
+                prompt_tokens: sum_or_zero(row, 4)?,
+                completion_tokens: sum_or_zero(row, 5)?,
+            })
+        })
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+
+    // This table already names its stamp `created_at`, so `bucket_sql` applies
+    // unchanged -- no subquery, unlike taste's `started_at`.
+    let mut api_timeline_statement = connection
+        .prepare(&format!(
+            "SELECT {bucket_sql} AS bucket, model_id, COALESCE(provider_id, ''),
+                    COUNT(*),
+                    COALESCE(SUM(prompt_tokens), 0),
+                    COALESCE(SUM(completion_tokens), 0)
+             FROM api_usage
+             WHERE created_at >= ?1 AND model_id <> ''
+             GROUP BY bucket, model_id, provider_id
+             ORDER BY bucket ASC"
+        ))
+        .map_err(|error| error.to_string())?;
+    let api_timeline = api_timeline_statement
+        .query_map(params![since], |row| {
+            Ok(ModelBucket {
+                bucket: row.get(0)?,
+                model_id: row.get(1)?,
+                provider_id: row.get(2)?,
+                requests: sum_or_zero(row, 3)?,
+                prompt_tokens: sum_or_zero(row, 4)?,
+                completion_tokens: sum_or_zero(row, 5)?,
+            })
+        })
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+
     // What the agent *did*, as opposed to what it cost.
     //
     // A tool call is a step inside a reply, not a message row, so this reads the
@@ -700,6 +817,12 @@ pub fn build_report(
         taste_runs,
         taste_models,
         taste_timeline,
+        api_prompt_tokens,
+        api_completion_tokens,
+        api_total_tokens: api_prompt_tokens + api_completion_tokens,
+        api_requests,
+        api_models,
+        api_timeline,
         tools,
         previous,
     })
@@ -760,6 +883,23 @@ mod tests {
                      provider_id TEXT,
                      prompt_tokens INTEGER,
                      completion_tokens INTEGER
+                 );
+                 -- The API surface's own table. `created_at` is the name the
+                 -- report's `bucket_sql` already groups on, so its timeline needs
+                 -- no second bucket vocabulary. `provider_id` is `''` for a local
+                 -- model, matching what a local reply carries on `messages`.
+                 CREATE TABLE api_usage (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     created_at TEXT NOT NULL,
+                     key_id TEXT NOT NULL,
+                     requested_model TEXT NOT NULL,
+                     model_id TEXT NOT NULL,
+                     provider_id TEXT NOT NULL DEFAULT '',
+                     prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                     completion_tokens INTEGER NOT NULL DEFAULT 0,
+                     cached_tokens INTEGER,
+                     streamed INTEGER NOT NULL DEFAULT 0,
+                     error TEXT
                  );",
             )
             .unwrap();
@@ -854,6 +994,109 @@ mod tests {
         assert_eq!(report.taste_timeline[0].bucket, "2026-10-01");
         assert_eq!(report.taste_timeline[0].model_id, "gpt-4o-mini");
         assert_eq!(report.taste_timeline[0].completion_tokens, 270);
+    }
+
+    /// Adds one API request, the way the endpoint records one.
+    fn insert_api(
+        connection: &Connection,
+        date: &str,
+        model: &str,
+        provider: &str,
+        prompt: i64,
+        completion: i64,
+        error: Option<&str>,
+    ) {
+        connection
+            .execute(
+                "INSERT INTO api_usage
+                   (created_at,key_id,requested_model,model_id,provider_id,
+                    prompt_tokens,completion_tokens,streamed,error)
+                 VALUES (?1,'k1',?2,?2,?3,?4,?5,0,?6)",
+                params![date, model, provider, prompt, completion, error],
+            )
+            .unwrap();
+    }
+
+    /// **The API's figures are their own too.** They never leak into the
+    /// conversation totals, and a failed request still counts as a request while
+    /// contributing no tokens -- it happened, and a run of failures is what a
+    /// reader wants to see.
+    #[test]
+    fn api_usage_is_reported_apart_and_failures_still_count() {
+        let connection = fixture();
+        insert_session(&connection, "s1", "First", "2026-10-01T10:00:00.000Z");
+        insert_message(
+            &connection,
+            "m1",
+            "s1",
+            "assistant",
+            "2026-10-01T10:00:05.000Z",
+            Some("gpt"),
+            Some("openai"),
+            Some(100),
+            Some(40),
+        );
+        insert_api(&connection, "2026-10-01T11:00:00.000Z", "gpt-5", "openai", 900, 100, None);
+        insert_api(&connection, "2026-10-01T12:00:00.000Z", "gpt-5", "openai", 800, 50, None);
+        // A request that reached a provider and failed: no figures, but it still
+        // happened.
+        insert_api(
+            &connection,
+            "2026-10-01T13:00:00.000Z",
+            "gpt-5",
+            "openai",
+            0,
+            0,
+            Some("provider refused"),
+        );
+
+        let report =
+            build_report(&connection, "2026-10-01", None, "7d", "substr(created_at,1,10)").unwrap();
+
+        assert_eq!(report.total_tokens, 140, "conversation totals are untouched");
+        assert_eq!(report.api_prompt_tokens, 1_700);
+        assert_eq!(report.api_completion_tokens, 150);
+        assert_eq!(report.api_total_tokens, 1_850);
+        assert_eq!(report.api_requests, 3, "a failure is still a request");
+        assert_eq!(report.api_models.len(), 1);
+        assert_eq!(report.api_models[0].model_id, "gpt-5");
+        assert_eq!(report.api_models[0].requests, 3);
+        assert_eq!(report.api_models[0].prompt_tokens, 1_700);
+        assert_eq!(report.api_timeline.len(), 1);
+        assert_eq!(report.api_timeline[0].bucket, "2026-10-01");
+        assert_eq!(report.api_timeline[0].completion_tokens, 150);
+    }
+
+    /// The comparison window measures the API separately, so the two never
+    /// contaminate each other: the conversation totals in the earlier window are
+    /// unchanged by a request the endpoint answered.
+    #[test]
+    fn the_api_spend_never_reaches_the_conversation_total() {
+        let connection = fixture();
+        insert_api(&connection, "2026-09-20T10:00:00.000Z", "gpt-5", "openai", 300, 100, None);
+        insert_api(&connection, "2026-10-05T10:00:00.000Z", "gpt-5", "openai", 900, 300, None);
+        insert_message(
+            &connection,
+            "m1",
+            "s1",
+            "assistant",
+            "2026-10-05T10:00:05.000Z",
+            Some("gpt"),
+            Some("openai"),
+            Some(100),
+            Some(40),
+        );
+        let report = build_report(
+            &connection,
+            "2026-10-01",
+            Some("2026-09-01"),
+            "month",
+            "substr(created_at,1,10)",
+        )
+        .unwrap();
+        assert_eq!(report.api_total_tokens, 1_200);
+        assert_eq!(report.total_tokens, 140, "the API's spend stays its own");
+        assert_eq!(report.previous.total_tokens, 0, "and so does the earlier window");
     }
 
     fn insert_session(connection: &Connection, id: &str, title: &str, date: &str) {
