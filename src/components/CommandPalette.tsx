@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { FileText, MessageSquareText, Search, Settings2 } from "lucide-react";
 import type { ChatSessionHeader } from "../features/chat/types";
 import { buildSettingsIndex, type SettingsEntry } from "./settings/settingsIndex";
+import { isLinuxInDevelopment } from "./settings/settingsPages";
+import { IS_LINUX } from "../features/platform/isLinux";
 
 /**
  * One search box for the things a user reaches for by name.
@@ -85,7 +87,12 @@ export default function CommandPalette({
     };
   }, [query]);
 
-  const settings = useMemo(() => buildSettingsIndex(), []);
+  // Settings rows that belong to in-development Linux pages are left out of the
+  // palette: offering a shortcut to a placeholder is worse than not listing it.
+  const settings = useMemo(
+    () => buildSettingsIndex().filter((entry) => !IS_LINUX || !isLinuxInDevelopment(entry.view)),
+    [],
+  );
 
   const rows = useMemo<Row[]>(() => {
     const needle = query.trim().toLowerCase();

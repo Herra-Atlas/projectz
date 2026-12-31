@@ -263,7 +263,7 @@ fn run(arguments: Value, root: PathBuf) -> Result<String, String> {
     if meta.len() > MAX_TEXT_BYTES {
         return Err(format!(
             "{} is {:.1} MB, over the {} MB limit for a text read. Use grep to find the lines you \
-             need, or run_terminal with Get-Content -Tail to read the end of it.",
+             need, or run_terminal to read the end of it (for example `tail`).",
             resolved.display(),
             meta.len() as f64 / (1024.0 * 1024.0),
             MAX_TEXT_BYTES / (1024 * 1024)
@@ -289,7 +289,7 @@ fn run(arguments: Value, root: PathBuf) -> Result<String, String> {
         if error.kind() == std::io::ErrorKind::InvalidData {
             format!(
                 "{} is not UTF-8 text, so it cannot be read as a file. It may be binary, or \
-                 text in another encoding (UTF-16 is common on Windows).",
+                 text in another encoding (UTF-16, for example).",
                 resolved.display()
             )
         } else {

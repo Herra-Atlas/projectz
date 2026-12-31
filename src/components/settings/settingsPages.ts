@@ -152,3 +152,31 @@ const PAGE_NAMES: Record<SettingsPage["view"], string> = {
 export function pageName(page: SettingsPage): string {
   return PAGE_NAMES[page.view];
 }
+
+/**
+ * Pages whose backend is Windows-only for now and show an in-development
+ * notice on Linux rather than a screen whose controls would fail.
+ *
+ * Providers, chat, agent tools, skills, MCP, jobs, taste, local llama.cpp
+ * engines and the model pages stay available; these are the Strata engine,
+ * voice, Tor, custom-endpoint and download surfaces.
+ */
+const LINUX_IN_DEVELOPMENT_VIEWS = new Set<SettingsPage["view"]>([
+  "strata",
+  "stt",
+  "tts",
+  "voiceEnroll",
+  "audio",
+  "audioModels",
+  "audioModel",
+  "ttsVoice",
+  "sttModel",
+  "download",
+  "downloads",
+  "tor",
+  "customEndpoint",
+]);
+
+export function isLinuxInDevelopment(view: SettingsPage["view"]): boolean {
+  return LINUX_IN_DEVELOPMENT_VIEWS.has(view);
+}

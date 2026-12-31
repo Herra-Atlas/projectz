@@ -3,6 +3,8 @@ mod api;
 mod app_paths;
 mod audio;
 mod child;
+/// Terminal interface entry point (`projectz` console binary).
+pub mod cli;
 mod commands;
 mod database;
 mod documents;
@@ -15,6 +17,7 @@ mod mcp;
 mod messaging;
 mod network;
 mod panel;
+mod self_update;
 mod skills;
 mod system;
 mod taste;
@@ -151,16 +154,19 @@ pub fn run() {
             // A wake word that was listening when the app closed is listening
             // when it opens: the switch is a setting, and a setting that has to
             // be re-armed by hand every launch reads as broken.
-            let wake_database = std::sync::Arc::clone(&database);
-            let wake_app = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                if crate::audio::wake::settings(&wake_database).enabled {
-                    if let Err(message) = crate::audio::wake::start(&wake_app, wake_database).await
-                    {
-                        eprintln!("wake: {message}");
+            #[cfg(windows)]
+            {
+                let wake_database = std::sync::Arc::clone(&database);
+                let wake_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if crate::audio::wake::settings(&wake_database).enabled {
+                        if let Err(message) = crate::audio::wake::start(&wake_app, wake_database).await
+                        {
+                            eprintln!("wake: {message}");
+                        }
                     }
-                }
-            });
+                });
+            }
             // Downloads live for the life of the app: the list is the work in
             // flight, not a stored record.
             app.manage(std::sync::Arc::new(downloads::jobs::Jobs::new()));
@@ -257,17 +263,19 @@ pub fn run() {
                     &quit,
                 ],
             )?;
-            let mut tray = TrayIconBuilder::new().menu(&menu);
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
-            }
+            let tray = TrayIconBuilder::new().menu(&menu);
+            let tray = if let Some(icon) = app.default_window_icon() {
+                tray.icon(icon.clone())
+            } else {
+                tray
+            };
             // The menu is on the right button and the left one opens the window, the
             // way a tray icon is normally read. Left click opening the menu as well
             // would mean a double click never reaches the window at all: the first
             // click would raise a menu over it.
             let jobs_toggle = jobs_item.clone();
             app.manage(JobsToggle(jobs_toggle.clone()));
-            tray.show_menu_on_left_click(false)
+            let tray = tray.show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "show" => show_main(app),
                     "jobs" => {
@@ -311,7 +319,13 @@ pub fn run() {
                         show_main(tray.app_handle());
                     }
                 })
-                .build(app)?;
+                .build(app);
+            // A desktop with no tray host (for example a Linux session without an
+            // AppIndicator/StatusNotifier watcher) must still open its window rather
+            // than fail startup over an icon that cannot be shown.
+            if let Err(error) = tray {
+                tracing::warn!("Tray icon is unavailable: {error}");
+            }
 
             if let Some(window) = app.get_webview_window("main") {
                 // The engine's own find bar and right-click menu off, before
@@ -510,6 +524,8 @@ pub fn run() {
             system::system_clear_engines,
             system::system_clear_sessions,
             system::system_forget_taste,
+            self_update::system_update_check,
+            self_update::system_update_install,
             audio::tts::commands::tts_voice,
             audio::tts::commands::tts_voices,
             audio::tts::commands::tts_settings,

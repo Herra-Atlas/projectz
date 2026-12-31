@@ -14,6 +14,7 @@ import SessionOverviewTab from "./tabs/SessionOverviewTab";
 import type { ChatSession } from "../../features/chat/types";
 import { type PanelViewId, usePanelViews } from "../../features/rightPanel/usePanelViews";
 import { clampPanelWidth, maxPanelWidth, MIN_PANEL_WIDTH } from "../../features/rightPanel/useRightPanel";
+import { IS_LINUX } from "../../features/platform/isLinux";
 
 /**
  * The terminal session id of the GGUF speech server (`llama-server` on 43124).
@@ -411,7 +412,10 @@ export default function RightPanel({ open, width, workspace, skill = null, onClo
   // event fired while this component was still mounted, but the *panel* was
   // closed, and on reopen nothing would otherwise re-ensure the sessions.
   // Asking the backend once per mount, per purpose, covers every reopen.
+  // Audio and local servers are in development on Linux, so nothing is probed
+  // there.
   useEffect(() => {
+    if (IS_LINUX) return;
     void Promise.all([
       ensureAudioSession("speech"),
       ensureAudioSession("wake"),
@@ -577,7 +581,8 @@ export default function RightPanel({ open, width, workspace, skill = null, onClo
 
   const handleNewTerminal = useCallback(() => {
     const id = crypto.randomUUID();
-    openTerminalSession({ id, kind: "user", title: `PowerShell ${terminalSessions.filter((session) => session.kind === "user").length + 1}` });
+    const title = `${IS_LINUX ? "Terminal" : "PowerShell"} ${terminalSessions.filter((session) => session.kind === "user").length + 1}`;
+    openTerminalSession({ id, kind: "user", title });
     openView("terminal");
     onOpen();
   }, [openTerminalSession, openView, onOpen, terminalSessions]);
@@ -796,10 +801,17 @@ export default function RightPanel({ open, width, workspace, skill = null, onClo
                 onOpenUrl={handlePreviewInBrowser}
               />
             ) : activeView === "browser" ? (
-              // `open` is part of the condition because the browser's whole body is
-              // unmounted when the panel closes -- that is what destroys the
-              // webview, rather than hiding it and leaving its page alive.
-              <BrowserTab mounted={open} initialUrl={browserRequest?.url} requestKey={browserRequest?.nonce} onRequestHandled={() => setBrowserRequest(null)} onLastTabClosed={handleLastBrowserTabClosed} onNotify={onNotify} />
+              IS_LINUX ? (
+                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 px-6 text-center">
+                  <p className="text-sm text-[var(--muted)]">Browser view is in development for Linux.</p>
+                  <p className="text-xs leading-5 text-[var(--quiet)]">Open links in your system browser instead.</p>
+                </div>
+              ) : (
+                // `open` is part of the condition because the browser's whole body is
+                // unmounted when the panel closes -- that is what destroys the
+                // webview, rather than hiding it and leaving its page alive.
+                <BrowserTab mounted={open} initialUrl={browserRequest?.url} requestKey={browserRequest?.nonce} onRequestHandled={() => setBrowserRequest(null)} onLastTabClosed={handleLastBrowserTabClosed} onNotify={onNotify} />
+              )
             ) : activeView === "overview" && overviewRequest ? (
               // Keyed by the conversation so switching records remounts the view
               // instead of briefly drawing the previous one's figures.

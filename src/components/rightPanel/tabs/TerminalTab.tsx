@@ -3,9 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Plus, Send, Trash2 } from "lucide-react";
 import type { TerminalSession } from "../../../features/rightPanel/usePanelViews";
+import { IS_LINUX } from "../../../features/platform/isLinux";
 import { TerminalLine } from "./TerminalLine";
 
 const MAX_LINES = 2_000;
+const PROMPT = IS_LINUX ? "$" : "PS";
 
 type LocalLogEvent = { modelId?: string; line?: string };
 type TerminalTabProps = {
@@ -77,7 +79,7 @@ export default function TerminalTab({ sessions, activeId, workspace, onSelect, o
     setDrafts((current) => ({ ...current, [active.id]: "" }));
     setLogs((current) => ({
       ...current,
-      [active.id]: [...(current[active.id] ?? []), `PS> ${command}`].slice(-MAX_LINES),
+      [active.id]: [...(current[active.id] ?? []), `${PROMPT}> ${command}`].slice(-MAX_LINES),
     }));
     try {
       const output = await invoke<string>("panel_terminal_run", { command, workspace });
@@ -128,12 +130,12 @@ export default function TerminalTab({ sessions, activeId, workspace, onSelect, o
             {(logs[active.id] ?? []).map((line, index) => <div key={`${index}-${line}`} className="whitespace-pre-wrap break-all"><TerminalLine text={line} onOpenUrl={onOpenUrl} /></div>)}
           </div>
           <form onSubmit={(event) => { event.preventDefault(); void runCommand(); }} className="flex shrink-0 items-center gap-2 border-t border-[var(--line)] p-2">
-            <span className="font-mono text-[11px] text-[var(--accent)]">PS&gt;</span>
+            <span className="font-mono text-[11px] text-[var(--accent)]">{PROMPT}&gt;</span>
             <input
               value={drafts[active.id] ?? ""}
               onChange={(event) => setDrafts((current) => ({ ...current, [active.id]: event.target.value }))}
               disabled={!workspace}
-              placeholder={workspace ? "Enter PowerShell command" : "Open a workspace to use the terminal"}
+              placeholder={workspace ? (IS_LINUX ? "Enter shell command" : "Enter PowerShell command") : "Open a workspace to use the terminal"}
               className="min-w-0 flex-1 bg-transparent font-mono text-xs text-[var(--text)] outline-none placeholder:text-[var(--quiet)]"
             />
             <button type="submit" disabled={!workspace || !drafts[active.id]?.trim()} aria-label="Run command" className="grid size-7 place-items-center rounded text-[var(--muted)] hover:bg-[var(--raised)] disabled:opacity-40"><Send size={14} /></button>

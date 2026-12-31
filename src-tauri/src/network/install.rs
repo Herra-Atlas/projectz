@@ -53,6 +53,16 @@ pub async fn install_latest() -> Result<String, String> {
     }
     let _finish = Finish;
 
+    // The expert bundle fetched below is the Windows archive. On Linux the page
+    // is blocked as in development; a system `tor` package is the right install
+    // path there rather than downloading this archive.
+    if cfg!(not(windows)) {
+        return Err(
+            "Tor installation is not available on Linux yet. Install Tor with your package manager instead."
+                .to_string(),
+        );
+    }
+
     let client = reqwest::Client::builder()
         .user_agent(concat!("projectz/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(20))

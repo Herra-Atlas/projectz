@@ -8,6 +8,7 @@ import Welcome from "./Welcome";
 import { Markdown } from "./Markdown";
 import { PathText } from "./PathText";
 import { expandWorkspacePaths, trimWorkspacePaths } from "../../features/workspace/workspacePaths";
+import { IS_LINUX } from "../../features/platform/isLinux";
 import { isOverOpenDialog, isOverRightPanel } from "../../features/rightPanel/externalDrop";
 import { playAlertSound } from "../../features/notifications/sound";
 import { cachedNotificationSettings, soundFor, type AlertKind } from "../../features/notifications/settings";
@@ -2981,7 +2982,7 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
                         separate steps, which a single pre-rendered `reasoning`
                         string cannot express — it has no way to say where the
                         thinking was interrupted. */}
-                    <ActivityPanel steps={message.activity ?? NO_STEPS} live={false} renderMarkdown={renderMarkdown} totalSeconds={message.metrics?.elapsed_seconds} />
+                    <ActivityPanel steps={message.activity ?? NO_STEPS} live={false} renderMarkdown={renderMarkdown} totalSeconds={message.metrics?.elapsed_seconds} onOpenSubAgent={onOpenSubAgent} />
                     <div className="markdown-content">{renderMarkdown(message.content)}</div>
                     {/* After the text, not above it and not inside the panel. The
                         panel is what the agent did, in order; this is what it added
@@ -3080,7 +3081,7 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
               );
             })}
             {(streamText || streamActivity.length > 0) && <article className="flex justify-start"><div className="min-w-0 max-w-[78%] break-words py-1 text-[14px] leading-7">
-              <ActivityPanel steps={streamActivity} live={running} renderMarkdown={renderMarkdown} startedAt={liveStartedAtRef.current} />
+              <ActivityPanel steps={streamActivity} live={running} renderMarkdown={renderMarkdown} startedAt={liveStartedAtRef.current} onOpenSubAgent={onOpenSubAgent} />
               {streamText && <div className="markdown-content">{renderMarkdown(streamText)}</div>}
               {/* Live as well as stored: the files a run has already written are
                   the interesting part of a run in progress, and waiting for it to
@@ -3263,8 +3264,9 @@ const [mode, setMode] = useState<ChatMode>(session?.mode ?? "chat");
             {running && localModelId && !localModelId.startsWith("strata:") && backgroundRunsRef.current.get(runIdRef.current)?.isReasoning && <button type="button" onClick={() => void skipReasoning()} className="mt-0.5 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--raised)] px-3 text-xs text-[var(--text)] transition-colors hover:bg-[color-mix(in_srgb,var(--accent)_20%,var(--raised))] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]" aria-label="Skip reasoning" title="End reasoning and continue the answer"><SkipForward size={14} />Skip reasoning</button>}
             {running && <button type="button" onClick={stop} className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full bg-[var(--raised)] text-[var(--text)] transition-colors hover:bg-[color-mix(in_srgb,var(--accent)_20%,var(--raised))] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]" aria-label="Stop generating" title="Stop generating"><Square size={14} fill="currentColor" /></button>}
             {/* Push to talk. The device is open only between the two presses, so the
-                button's state is the whole truth about whether anything records. */}
-            {!slashExact && (
+                button's state is the whole truth about whether anything records.
+                Dictation is in development on Linux, so the control is not offered. */}
+            {!slashExact && !IS_LINUX && (
               <button
                 type="button"
                 onClick={dictation.toggle}

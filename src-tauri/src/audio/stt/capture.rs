@@ -29,13 +29,23 @@
 //! recording from whatever the system default has become.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+#[cfg(windows)]
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::Arc;
+#[cfg(windows)]
+use std::sync::Mutex;
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
+#[cfg(windows)]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(windows)]
 use cpal::SampleFormat;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
+#[cfg(windows)]
+use tauri::Emitter;
 
 /// What the engine is told the audio is.
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -45,9 +55,11 @@ pub const SAMPLE_RATE: u32 = 16_000;
 pub const MIN_SAMPLES: usize = (SAMPLE_RATE as usize) / 4;
 
 /// How often the recording looks at what it has heard.
+#[cfg(windows)]
 const POLL: Duration = Duration::from_millis(100);
 
 /// The level on the `-1..1` scale that counts as speech rather than room.
+#[cfg(windows)]
 const SPEECH_LEVEL: f32 = 0.02;
 
 /// How much quiet ends a recording, once speech has been heard.
@@ -62,9 +74,11 @@ pub const DEFAULT_SILENCE: Duration = Duration::from_millis(1500);
 
 /// A recording that hears nothing at all ends here, so a wake word that fired on
 /// a noise cannot leave the microphone open.
+#[cfg(windows)]
 const IDLE_LIMIT: Duration = Duration::from_secs(10);
 
 /// The longest one recording may run, whatever it hears.
+#[cfg(windows)]
 const MAX_RECORDING: Duration = Duration::from_secs(120);
 
 /// A recording in progress.
@@ -98,6 +112,7 @@ impl Session {
 ///
 /// Sorted and deduplicated because a name is what gets stored: two rows carrying
 /// one name would be two rows that choose the same device.
+#[cfg(windows)]
 pub fn inputs() -> (Vec<String>, Option<String>) {
     let host = cpal::default_host();
     let default = host
@@ -112,6 +127,13 @@ pub fn inputs() -> (Vec<String>, Option<String>) {
     (names, default)
 }
 
+/// Linux has no microphone backend yet; the Voice pages are blocked and report
+/// that this is in development.
+#[cfg(not(windows))]
+pub fn inputs() -> (Vec<String>, Option<String>) {
+    (Vec::new(), None)
+}
+
 /// Opens the microphone and starts recording.
 ///
 /// `device` names the endpoint to open, or is `None` for the system default.
@@ -120,6 +142,7 @@ pub fn inputs() -> (Vec<String>, Option<String>) {
 /// `app` is how the recorder tells the composer it ended by itself. A caller
 /// with no composer -- voice enrollment is the one -- passes `None`, and the
 /// recording stays silent about itself rather than starting a dictation.
+#[cfg(windows)]
 pub fn start(
     device: Option<&str>,
     app: Option<AppHandle>,
@@ -144,6 +167,16 @@ pub fn start(
     })
 }
 
+#[cfg(not(windows))]
+pub fn start(
+    _device: Option<&str>,
+    _app: Option<AppHandle>,
+    _silence: Duration,
+) -> Result<Session, String> {
+    Err("Microphone input is not available on Linux yet.".to_string())
+}
+
+#[cfg(windows)]
 fn record(
     stop: mpsc::Receiver<()>,
     ready: mpsc::Sender<Result<(), String>>,
@@ -251,6 +284,7 @@ fn record(
 /// The root mean square over about a tenth of a second: speech clears
 /// `SPEECH_LEVEL` easily and a room does not, which is all the decision needs.
 /// Cheap on purpose -- it is read every 100 ms while a recording runs.
+#[cfg(windows)]
 fn recent_level(collected: &Arc<Mutex<Vec<f32>>>, window: usize) -> f32 {
     let Ok(values) = collected.lock() else {
         return 0.0;
@@ -268,6 +302,7 @@ fn recent_level(collected: &Arc<Mutex<Vec<f32>>>, window: usize) -> f32 {
 /// A chosen name is looked up among the live endpoints rather than trusted: a
 /// microphone unplugged since it was chosen must fail by name here, at the press,
 /// instead of silently recording from whatever Windows made the default.
+#[cfg(windows)]
 pub(crate) fn open_device(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device, String> {
     let Some(name) = name else {
         return host
@@ -288,6 +323,7 @@ pub(crate) fn open_device(host: &cpal::Host, name: Option<&str>) -> Result<cpal:
 /// The sample format comes back with the configuration because it is a property
 /// of the range, not of the stream: the caller has to dispatch on it to build the
 /// right callback.
+#[cfg(windows)]
 pub(crate) fn pick_config(
     device: &cpal::Device,
 ) -> Result<(cpal::StreamConfig, SampleFormat), String> {
@@ -308,18 +344,21 @@ pub(crate) fn pick_config(
     Ok((default.into(), format))
 }
 
+#[cfg(windows)]
 fn push(sink: &Arc<Mutex<Vec<f32>>>, data: &[f32], channels: usize) {
     if let Ok(mut values) = sink.lock() {
         values.extend(mix(data, channels, |value| value));
     }
 }
 
+#[cfg(windows)]
 fn push_i16(sink: &Arc<Mutex<Vec<f32>>>, data: &[i16], channels: usize) {
     if let Ok(mut values) = sink.lock() {
         values.extend(mix(data, channels, |value| value as f32 / 32768.0));
     }
 }
 
+#[cfg(windows)]
 fn push_u16(sink: &Arc<Mutex<Vec<f32>>>, data: &[u16], channels: usize) {
     if let Ok(mut values) = sink.lock() {
         values.extend(mix(data, channels, |value| {
@@ -330,6 +369,7 @@ fn push_u16(sink: &Arc<Mutex<Vec<f32>>>, data: &[u16], channels: usize) {
 
 /// Frames to one channel by averaging, so a stereo microphone does not halve the
 /// length of everything downstream.
+#[cfg(windows)]
 fn mix<T: Copy>(data: &[T], channels: usize, to_float: impl Fn(T) -> f32) -> Vec<f32> {
     if channels <= 1 {
         return data.iter().map(|value| to_float(*value)).collect();
@@ -344,6 +384,7 @@ fn mix<T: Copy>(data: &[T], channels: usize, to_float: impl Fn(T) -> f32) -> Vec
 /// Speech does not need a windowed filter, and the alternative -- asking Whisper
 /// to cope -- is not an option: it assumes 16 kHz and would read everything at the
 /// wrong speed.
+#[cfg(windows)]
 fn resample(samples: &[f32], from: u32, to: u32) -> Vec<i16> {
     if samples.is_empty() {
         return Vec::new();

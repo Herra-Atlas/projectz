@@ -28,6 +28,7 @@ import { displayModelName } from "./features/models/modelName";
 import { useWorkspaces, workspaceLabel } from "./features/workspace/useWorkspaces";
 import { loadGeneralSettings } from "./features/settings/generalSettings";
 import { loadNotificationSettings } from "./features/notifications/settings";
+import { IS_LINUX } from "./features/platform/isLinux";
 import { createPortal } from "react-dom";
 import type { ChatMessage, SessionActivity, SessionRunStatus } from "./features/chat/types";
 import type { ModelSelection } from "./features/models/types";
@@ -568,6 +569,9 @@ function AppShell() {
   // model, and a name cannot change without a different model being loaded.
   const modelNamesRef = useRef<Record<string, string>>({});
   useEffect(() => {
+    // Local llama.cpp models run on Linux too now, so the resident llama row is
+    // polled there; only the two audio servers are skipped because they are still
+    // Windows-only.
     let live = true;
     // Two resident rows of the same shape, compared field by field: the poll
     // builds fresh objects, so an identity check would always say "changed".
@@ -582,10 +586,16 @@ function AppShell() {
       if (document.visibilityState === "hidden") return;
       // Each side answers independently; a failure on one must not blank the
       // other, so the last known figures stay.
+      const silentAudio = () =>
+        Promise.resolve<{ running: boolean; startedAt: number | null; loaded: string | null }>({
+          running: false,
+          startedAt: null,
+          loaded: null,
+        });
       const [llama, speech, wake] = await Promise.allSettled([
         invoke<{ loaded_model_id: string | null; loading_model_id: string | null; started_at: number | null }>("local_model_status"),
-        invoke<{ running: boolean; startedAt: number | null; loaded: string | null }>("audio_status", { purpose: "speech" }),
-        invoke<{ running: boolean; startedAt: number | null; loaded: string | null }>("audio_status", { purpose: "wake" }),
+        IS_LINUX ? silentAudio() : invoke<{ running: boolean; startedAt: number | null; loaded: string | null }>("audio_status", { purpose: "speech" }),
+        IS_LINUX ? silentAudio() : invoke<{ running: boolean; startedAt: number | null; loaded: string | null }>("audio_status", { purpose: "wake" }),
       ]);
       if (!live) return;
       const llamaId = llama.status === "fulfilled" ? llama.value.loaded_model_id : null;

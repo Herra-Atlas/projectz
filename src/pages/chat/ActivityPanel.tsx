@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from "react";
-import { Brain, ChevronRight, LoaderCircle } from "lucide-react";
+import { ArrowUpRight, Brain, ChevronRight, LoaderCircle } from "lucide-react";
 import ToolIcon from "../../components/ToolIcon";
 import { formatTokens } from "../../features/chat/sessionStats";
 import type { ActivityStep, DiffLine, NoteStep, ThoughtStep, ToolDiff, ToolStep, ToolStepStats } from "../../features/chat/types";
@@ -47,6 +47,13 @@ type ActivityPanelProps = {
    * "Working for" sat still while the model thought and jumped when a tool ran.
    */
   startedAt?: number;
+  /**
+   * Opens the sub-agent a `sub_agent` row started, in the right-side panel.
+   *
+   * Only rows carrying an agent id become buttons; a delegation that has not
+   * reported its run id yet keeps the ordinary disclosure behaviour.
+   */
+  onOpenSubAgent?: (agentId: string) => void;
 };
 
 /**
@@ -63,7 +70,7 @@ type ActivityPanelProps = {
  * `startedAt` on each running step are enough to derive it here, and a run that
  * has finished shows fixed figures from the backend instead.
  */
-function ActivityPanel({ steps, live, renderMarkdown, totalSeconds, startedAt }: ActivityPanelProps) {
+function ActivityPanel({ steps, live, renderMarkdown, totalSeconds, startedAt, onOpenSubAgent }: ActivityPanelProps) {
   const [open, setOpen] = useState(false);
   // Open by default while the work is happening, so a slow run shows what it is
   // doing rather than a collapsed line counting up. Closed once it is done, which
@@ -118,7 +125,7 @@ function ActivityPanel({ steps, live, renderMarkdown, totalSeconds, startedAt }:
             ) : row.kind === "note" ? (
               <NoteRow key={`note-${index}`} step={row.step} renderMarkdown={renderMarkdown} />
             ) : (
-              <ToolRow key={`tool-${index}`} step={row.step} live={live} />
+              <ToolRow key={`tool-${index}`} step={row.step} live={live} onOpenSubAgent={onOpenSubAgent} />
             ),
           )}
         </ol>
@@ -254,7 +261,7 @@ function NoteRow({
  * the reason itself sits behind the same disclosure as a success's output: the
  * signal is on the row, the detail is one click away.
  */
-function ToolRow({ step, live }: { step: ToolStep; live: boolean }) {
+function ToolRow({ step, live, onOpenSubAgent }: { step: ToolStep; live: boolean; onOpenSubAgent?: (agentId: string) => void }) {
   const [expanded, setExpanded] = useState(false);
   const running = step.running;
   // Only a running row needs a clock. A finished one reports the backend's
@@ -273,6 +280,9 @@ function ToolRow({ step, live }: { step: ToolStep; live: boolean }) {
   // disclosure once they have: a caret over a running search would open nothing.
   // A failure opens too, because its reason lives behind the row.
   const collapsible = hasOutput || step.diff !== undefined || step.search !== undefined || step.failed;
+  const agentId = step.tool === "sub_agent" ? step.agentId : undefined;
+  const openAgent =
+    agentId && onOpenSubAgent ? () => onOpenSubAgent(agentId) : undefined;
 
   const label = (
     <>
@@ -321,7 +331,31 @@ function ToolRow({ step, live }: { step: ToolStep; live: boolean }) {
   return (
     <li className="text-[12px] leading-6 text-[var(--muted)]">
       <div className="flex min-w-0 items-center gap-1.5 py-0.5">
-        {collapsible ? (
+        {openAgent ? (
+          <>
+            <button
+              type="button"
+              onClick={openAgent}
+              title={`Open sub-agent${step.detail ? `: ${step.detail}` : ""}`}
+              className="flex min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded text-left hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+            >
+              {label}
+              {figures}
+              <ArrowUpRight size={12} aria-hidden className="shrink-0 text-[var(--quiet)]" />
+            </button>
+            {collapsible && (
+              <button
+                type="button"
+                onClick={() => setExpanded((value) => !value)}
+                aria-expanded={expanded}
+                aria-label={expanded ? `Hide ${step.label} output` : `Show ${step.label} output`}
+                className="flex min-h-7 shrink-0 items-center rounded px-1 text-[var(--muted)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              >
+                {caret}
+              </button>
+            )}
+          </>
+        ) : collapsible ? (
           <button
             type="button"
             onClick={() => setExpanded((value) => !value)}

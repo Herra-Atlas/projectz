@@ -22,17 +22,26 @@
 //! not filtered, and the thread that held it is gone.
 
 pub mod commands;
+/// The microphone listener and ONNX runtime are Windows-only for now; the
+/// Linux port blocks the Voice pages and compiles the no-op stubs below.
+#[cfg(windows)]
 pub mod listen;
+#[cfg(windows)]
 pub mod onnx;
 
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
+#[cfg(windows)]
+use tauri::Emitter;
 
 use crate::audio::audiocpp::{self, families};
+#[cfg(windows)]
 use crate::audio::stt::capture::SAMPLE_RATE;
+#[cfg(windows)]
 use crate::audio::stt::whisper;
 use crate::database::Database;
 
@@ -41,13 +50,16 @@ const KEY: &str = "app.wake";
 
 /// How much audio one question carries. A wake phrase is under a second, so two
 /// seconds is a window with room on both sides of it.
+#[cfg(windows)]
 const WINDOW: Duration = Duration::from_secs(2);
 
 /// How often the window is asked about: half its length, so the windows overlap.
+#[cfg(windows)]
 const HOP: Duration = Duration::from_secs(1);
 
 /// Silence after a detection. One utterance is one trigger, not the four or five
 /// windows that contain it.
+#[cfg(windows)]
 const COOLDOWN: Duration = Duration::from_secs(2);
 
 /// The switch, the model, and how sure the model has to be.
@@ -136,8 +148,10 @@ pub struct WakeStatus {
 /// what the panel shows instead. Capped, because a session that listens for hours
 /// must not grow a buffer for hours.
 static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+#[cfg(windows)]
 const MAX_LOG_LINES: usize = 200;
 
+#[cfg(windows)]
 fn log(app: &AppHandle, line: impl Into<String>) {
     let line = line.into();
     if let Ok(mut buffer) = LOG.lock() {
@@ -232,10 +246,17 @@ fn heads() -> Vec<(std::path::PathBuf, String)> {
 
 /// The microphone, while one is open. There is exactly one, like the dictation
 /// microphone, and the mutex is held only long enough to take or replace it.
+#[cfg(windows)]
 static LISTENING: Mutex<Option<listen::Listening>> = Mutex::new(None);
 
+#[cfg(windows)]
 pub fn running() -> bool {
     LISTENING.lock().map(|slot| slot.is_some()).unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub fn running() -> bool {
+    false
 }
 
 /// The floor a detection has to clear, as a percentage, shared with the runner.
@@ -314,6 +335,7 @@ fn resolve(settings: &WakeSettings) -> Result<Source, String> {
 ///
 /// The server is started first, so a failure -- no engine, an unknown family --
 /// is reported at the switch rather than silently at the first phrase.
+#[cfg(windows)]
 pub async fn start(app: &AppHandle, database: Arc<Database>) -> Result<(), String> {
     if running() {
         return Ok(());
@@ -384,12 +406,23 @@ pub async fn start(app: &AppHandle, database: Arc<Database>) -> Result<(), Strin
     Ok(())
 }
 
+/// The wake word depends on the microphone listener, which is Windows-only for
+/// now; the Linux port blocks the Voice pages and reports this at the switch.
+#[cfg(not(windows))]
+pub async fn start(_app: &AppHandle, _database: Arc<Database>) -> Result<(), String> {
+    Err("Wake word is not available on Linux yet.".to_string())
+}
+
 /// Closes the microphone. The runner ends on its own when the audio stops.
+#[cfg(windows)]
 pub fn stop() {
     if let Ok(mut slot) = LISTENING.lock() {
         slot.take();
     }
 }
+
+#[cfg(not(windows))]
+pub fn stop() {}
 
 /// Restarts only if it is already listening -- what a change of model means
 /// while the switch is on. A change of threshold does not come through here: the
@@ -403,6 +436,7 @@ pub async fn restart(app: &AppHandle, database: Arc<Database>) -> Result<(), Str
 }
 
 /// Asks the model about one window after another, for as long as audio arrives.
+#[cfg(windows)]
 async fn run(
     app: AppHandle,
     database: Arc<Database>,
@@ -539,6 +573,7 @@ async fn run(
 /// About -44 dBFS RMS: below any speech, above a quiet room's noise floor. It
 /// exists so an idle microphone costs nothing, and it is a floor rather than a
 /// detector, because the model is the authority on what it heard.
+#[cfg(windows)]
 fn audible(samples: &[i16]) -> bool {
     if samples.is_empty() {
         return false;

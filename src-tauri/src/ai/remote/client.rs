@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use tracing::{info, warn};
 
 use crate::ai::remote::{
-    stream_event::parse_chunk,
+    stream_event::{error_message, parse_chunk},
     tool_calls::{StreamedToolCalls, ToolCall},
     types::Endpoint,
 };
@@ -1885,6 +1885,9 @@ async fn pump_stream(
                 let Ok(value) = serde_json::from_str::<Value>(&data) else {
                     continue;
                 };
+                if let Some(error) = error_message(&value) {
+                    return Err(format!("Provider error: {error}"));
+                }
                 let Some(chunk) = parse_chunk(&value, &mut tool_calls) else {
                     continue;
                 };
@@ -1970,6 +1973,18 @@ async fn pump_stream(
                 is_finished |= finished;
             } else if let Some(data) = line.strip_prefix("data:") {
                 event_data.push(data.strip_prefix(' ').unwrap_or(data).to_string());
+            } else {
+                // A provider that rejects with HTTP 200 sends a plain JSON body
+                // rather than an event stream. Reading only `data:` lines turned
+                // that into an empty answer; surface the error it actually sent.
+                let trimmed = line.trim();
+                if trimmed.starts_with('{') {
+                    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                        if let Some(error) = error_message(&value) {
+                            return Err(format!("Provider error: {error}"));
+                        }
+                    }
+                }
             }
         }
         // One delta per frame at most. A provider that sends one token per
@@ -1986,6 +2001,20 @@ async fn pump_stream(
     // `[DONE]` or closed without a finish reason.
     flush_stream_text(&mut pending_answer, "delta", run_id, &mut sequence, on_event);
     flush_stream_text(&mut pending_reasoning, "reasoning_delta", run_id, &mut sequence, on_event);
+    // A JSON error body without a trailing newline otherwise sits unread in the
+    // byte buffer when the connection closes.
+    if !byte_buffer.is_empty() {
+        if let Ok(body) = String::from_utf8(byte_buffer) {
+            let trimmed = body.trim();
+            if trimmed.starts_with('{') {
+                if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                    if let Some(error) = error_message(&value) {
+                        return Err(format!("Provider error: {error}"));
+                    }
+                }
+            }
+        }
+    }
     Ok((tool_calls.finish(), content, metrics, reasoning))
 }
 
@@ -2186,6 +2215,9 @@ pub async fn complete_once_raw(
         .json()
         .await
         .map_err(|error| format!("Invalid response: {error}"))?;
+    if let Some(error) = error_message(&payload) {
+        return Err(format!("Provider error: {error}"));
+    }
     // The same field hunt the streaming path does, from one function: a provider
     // may answer with `content` as an array of blocks, put its thinking in
     // `reasoning` / `reasoning_content` / `thinking` instead, or use the legacy

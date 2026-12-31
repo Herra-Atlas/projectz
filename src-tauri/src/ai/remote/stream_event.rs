@@ -57,6 +57,70 @@ pub fn parse_chunk(value: &Value, tool_calls: &mut StreamedToolCalls) -> Option<
     })
 }
 
+/// Reads a provider error carried inside an otherwise successful response.
+///
+/// Some OpenAI-compatible servers report a rejection as a `data: {"error":…}`
+/// stream event or as a JSON body with HTTP 200. Treating that as an empty
+/// response loses the real reason (for example a context-size overflow) and
+/// makes the chat show only "Empty response from remote". Returns a compact
+/// sentence built from the error object so callers can surface it directly.
+pub(crate) fn error_message(value: &Value) -> Option<String> {
+    if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
+        if let Some(text) = error.as_str() {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|message| !message.is_empty());
+        let code = error.get("code").and_then(|code| {
+            code.as_u64()
+                .map(|number| number.to_string())
+                .or_else(|| code.as_str().map(str::to_owned))
+        });
+        let kind = error
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|kind| !kind.is_empty());
+        return match message {
+            Some(message) => {
+                let mut details = Vec::new();
+                if let Some(code) = code {
+                    details.push(format!("code {code}"));
+                }
+                if let Some(kind) = kind {
+                    details.push(kind.to_string());
+                }
+                if details.is_empty() {
+                    Some(message.to_string())
+                } else {
+                    Some(format!("{message} ({})", details.join(", ")))
+                }
+            }
+            None => Some(error.to_string()),
+        };
+    }
+    // A few compatible servers answer HTTP 200 with a bare error object instead
+    // of a choices array. There is no completion in it, so the message is the
+    // only useful part.
+    if value.get("choices").is_none() {
+        let message = value
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|message| !message.is_empty());
+        if let Some(message) = message {
+            return Some(message.to_string());
+        }
+    }
+    None
+}
+
 /// Reads cached prompt tokens from whichever shape a provider reports.
 ///
 /// Providers disagree on both the name and the nesting, and all of these appear
@@ -136,8 +200,36 @@ mod tests {
 
     #[test]
     fn a_zero_cache_read_is_kept_as_a_real_answer() {
-        // Zero here is the provider saying "I cached none of this", which is a
+        // Zero here is the provider saying "I cached none of it", which is a
         // measurement. It must not be swallowed as if the field were missing.
         assert_eq!(cached_of(json!({ "cached_tokens": 0 })), Some(0));
+    }
+
+    #[test]
+    fn a_provider_error_object_keeps_its_message_and_code() {
+        let error = error_message(&json!({
+            "error": {
+                "code": 400,
+                "message": "request (15960 tokens) exceeds the available context size (12544 tokens)",
+                "type": "exceed_context_size_error"
+            }
+        }));
+        let error = error.expect("error message");
+        assert!(error.contains("exceeds the available context size"), "{error}");
+        assert!(error.contains("code 400"), "{error}");
+        assert!(error.contains("exceed_context_size_error"), "{error}");
+    }
+
+    #[test]
+    fn a_string_error_and_a_bare_message_are_read_too() {
+        assert_eq!(
+            error_message(&json!({ "error": "upstream refused" })),
+            Some("upstream refused".to_string())
+        );
+        assert_eq!(
+            error_message(&json!({ "message": "model is overloaded" })),
+            Some("model is overloaded".to_string())
+        );
+        assert_eq!(error_message(&json!({ "choices": [] })), None);
     }
 }

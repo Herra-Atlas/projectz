@@ -773,7 +773,7 @@ mod tests {
     /// walked as a directory, `read_dir` failed on a file, and the result was "No
     /// matches in 0 files" -- a search that never looked, reported as a search
     /// that looked and found nothing. The caller's only recourse was to shell out
-    /// to `Select-String` through the terminal.
+    /// to the platform's search command through the terminal.
     #[test]
     fn a_path_naming_a_file_searches_that_file() {
         let root = root_with(&[("web/main.js", "const accentColor = 1;\nother\n")]);

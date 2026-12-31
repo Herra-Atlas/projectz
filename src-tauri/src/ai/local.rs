@@ -640,6 +640,18 @@ impl LocalModelManager {
         // llama-server is a console program, and a packaged build has no console
         // of its own to hand it one, so Windows would open a window for it.
         crate::child::hide_console(&mut command);
+        // Linux builds ship shared libraries beside the executable. The loader
+        // does not search the current directory by default, so point it at the
+        // engine folder while keeping any existing library path.
+        #[cfg(not(windows))]
+        {
+            let mut library_path = runtime_dir.as_os_str().to_os_string();
+            if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
+                library_path.push(":");
+                library_path.push(existing);
+            }
+            command.env("LD_LIBRARY_PATH", library_path);
+        }
         let mut child = command.spawn().map_err(|error| {
             process.loading_model_id = None;
             format!("Could not start llama-server: {error}")

@@ -705,13 +705,17 @@ impl AiRuntime {
         let mut seq = 0u64;
         let mut emit = |kind: &str, text: Option<String>| {
             seq += 1;
+            // A failure carries its reason in both fields: the chat transcript
+            // reads `text`, while event consumers that key on `error` get the
+            // same real reason instead of an empty failure.
+            let error = if kind == "failed" { text.clone() } else { None };
             let ev = ChatEvent {
                 run_id: run_id.clone(),
                 session_id: session_id.clone(),
                 sequence: seq,
                 kind: kind.to_string(),
                 text,
-                error: None,
+                error,
                 metrics: None,
             };
             let _ = app.emit("ai-event", &ev);
@@ -1072,7 +1076,16 @@ pub(crate) fn retry_step(
     tool_calls: usize,
 ) -> Option<(usize, u64)> {
     let delays = crate::ai::RETRY_DELAYS_SECONDS;
-    (reason != crate::ai::STOPPED && retries < delays.len() && produced == 0 && tool_calls == 0)
+    // Provider rejections already went through their own retry ladder (and a
+    // 4xx is permanent). Replaying a context-size overflow three more times only
+    // delays the real error the user needs to see.
+    let provider_rejection =
+        reason.starts_with("HTTP ") || reason.starts_with("Provider error: ");
+    (reason != crate::ai::STOPPED
+        && !provider_rejection
+        && retries < delays.len()
+        && produced == 0
+        && tool_calls == 0)
         .then(|| (retries + 1, delays[retries]))
 }
 
@@ -1121,6 +1134,10 @@ mod tests {
         assert_eq!(retry_step("boom", 0, 1, 0), None, "the answer had begun");
         assert_eq!(retry_step("boom", 0, 0, 1), None, "a tool had run");
         assert_eq!(retry_step(crate::ai::STOPPED, 0, 0, 0), None);
+        // A provider rejection is final here; it was already retried (or is
+        // permanent, like a context overflow).
+        assert_eq!(retry_step("HTTP 400 Bad Request: context overflow", 0, 0, 0), None);
+        assert_eq!(retry_step("Provider error: context overflow", 0, 0, 0), None);
         // The ladder ends after its last delay rather than spinning.
         assert_eq!(retry_step("boom", RETRY_DELAYS_SECONDS.len(), 0, 0), None);
     }

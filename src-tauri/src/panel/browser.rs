@@ -762,6 +762,12 @@ async fn open_link_tab(app: AppHandle, input: String, generation: u64) -> Result
 /// Used when the address bar or an explicit browser request starts the first
 /// page, before a browser surface exists.
 fn create_browser(app: &AppHandle, target: Url) -> Result<BrowserState, String> {
+    // The child-webview path -- and the frontend Browser tab -- are in
+    // development on Linux; opening the guarded tab shows an in-development
+    // notice and any stray call fails with this clear message.
+    if cfg!(not(windows)) {
+        return Err("The browser view is not available on Linux yet.".to_string());
+    }
     // `get_window` rather than `get_webview_window`: `add_child` hangs a webview off
     // the window's own client area, and only the `Window` exposes it.
     let window = app

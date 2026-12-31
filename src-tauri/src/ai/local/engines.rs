@@ -228,7 +228,16 @@ fn current_platform_asset() -> Option<&'static str> {
     {
         Some("win-vulkan-x64.zip")
     }
-    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    // Linux gets the CPU build: it runs without Vulkan drivers, which matters
+    // on dual-boot setups and virtual machines where GPU passthrough is missing.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Some("ubuntu-x64.tar.gz")
+    }
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    )))]
     {
         None
     }
@@ -403,12 +412,25 @@ fn save_custom(app: &AppHandle, engines: &[CatalogEngine]) -> Result<(), String>
 }
 
 pub async fn list(app: &AppHandle, refresh: bool) -> Result<Vec<EngineInfo>, String> {
-    let cached_catalog = read_catalog_cache(app);
+    // The catalog is downloaded on platforms whose llama.cpp release asset this
+    // module knows how to extract (Windows Vulkan zip, Linux CPU tarball). Other
+    // platforms skip the remote catalog and list whatever is already on disk
+    // rather than failing with an error the page has to explain.
+    let platform_supported = current_platform_asset().is_some();
+    let cached_catalog = if platform_supported {
+        read_catalog_cache(app)
+    } else {
+        None
+    };
     let mut should_save = false;
     // `mut` because the orphan merge below appends installed engines the catalog
     // no longer lists. The binding itself is never reassigned.
-    #[allow(unused_mut)]
-    let mut catalog = if !refresh {
+    let mut catalog = if !platform_supported {
+        EngineCatalog {
+            fetched_at: 0,
+            engines: Vec::new(),
+        }
+    } else if !refresh {
         if let Some(cached) = cached_catalog {
             cached
         } else {
@@ -449,7 +471,6 @@ pub async fn list(app: &AppHandle, refresh: bool) -> Result<Vec<EngineInfo>, Str
         save_catalog(app, &catalog)?;
     }
     let installed_ids = installed_engine_ids(app)?;
-    let mut catalog = catalog;
 
     // An engine that is on disk but no longer in the catalog is still the user's.
     //
@@ -580,6 +601,9 @@ pub fn installed_engine_ids(app: &AppHandle) -> Result<Vec<String>, String> {
 }
 
 pub async fn install(app: AppHandle, id: &str) -> Result<(), String> {
+    if current_platform_asset().is_none() {
+        return Err("llama.cpp engines are not available on this platform yet.".to_string());
+    }
     let catalog = load_saved_engines(&app)?;
     let engine = catalog
         .engines
@@ -635,6 +659,9 @@ pub async fn install(app: AppHandle, id: &str) -> Result<(), String> {
 /// directory under `engines/` named from the link -- so two forks publishing the
 /// same build number cannot collide, and nothing overwrites an official engine.
 pub async fn custom_install(app: AppHandle, link: &str) -> Result<(), String> {
+    if current_platform_asset().is_none() {
+        return Err("llama.cpp engines are not available on this platform yet.".to_string());
+    }
     let parsed = ReleaseLink::parse(link).map_err(|error| match error {
         LinkError::NotAUrl => {
             "Paste a GitHub release download link, like the address of a .zip on github.com."
@@ -736,7 +763,7 @@ async fn fetch_archive(
         }))
         .build()
         .map_err(|error| error.to_string())?;
-    let archive_file = staging.join("engine.zip");
+    let archive_file = staging.join("engine.archive");
     let response = client
         .get(url)
         .send()
@@ -801,10 +828,10 @@ async fn fetch_archive(
 /// archive that extracted cleanly but has no `llama-server` would otherwise be
 /// listed as installed and fail at the moment a model tried to load.
 fn finish_install(app: &AppHandle, staging: &Path, final_dir: &Path) -> Result<(), String> {
-    let archive_file = staging.join("engine.zip");
+    let archive_file = staging.join("engine.archive");
     let extraction = staging.join("files");
     fs::create_dir_all(&extraction).map_err(|error| error.to_string())?;
-    if let Err(error) = extract_zip(&archive_file, &extraction) {
+    if let Err(error) = extract_archive(&archive_file, &extraction) {
         let _ = fs::remove_dir_all(staging);
         return Err(error);
     }
@@ -815,6 +842,21 @@ fn finish_install(app: &AppHandle, staging: &Path, final_dir: &Path) -> Result<(
             return Err(error);
         }
     };
+    #[cfg(unix)]
+    {
+        // Tar entries keep their mode, but an archive built on another host can
+        // still lose the execute bit. The server is useless without it.
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(metadata) = fs::metadata(&server) {
+            let mode = metadata.permissions().mode();
+            if mode & 0o111 == 0 {
+                let _ = fs::set_permissions(
+                    &server,
+                    fs::Permissions::from_mode(mode | 0o755),
+                );
+            }
+        }
+    }
     let source_dir = server
         .parent()
         .ok_or_else(|| "Invalid engine archive layout".to_string())?;
@@ -864,6 +906,25 @@ fn finish_install(app: &AppHandle, staging: &Path, final_dir: &Path) -> Result<(
     Ok(())
 }
 
+/// Expands whichever archive format the platform's llama.cpp release uses.
+///
+/// Windows ships a zip and Linux a gzip-compressed tarball. The format is sniffed
+/// from the magic bytes rather than the asset name so a pasted custom link with
+/// either extension still works and cannot be tricked by a wrong suffix.
+fn extract_archive(archive_path: &Path, destination: &Path) -> Result<(), String> {
+    let mut file = File::open(archive_path).map_err(|error| error.to_string())?;
+    let mut magic = [0u8; 4];
+    let read = file.read(&mut magic).map_err(|error| error.to_string())?;
+    let header = &magic[..read];
+    if header.starts_with(&[0x1f, 0x8b]) {
+        extract_tar_gz(archive_path, destination)
+    } else if header.starts_with(b"PK") {
+        extract_zip(archive_path, destination)
+    } else {
+        Err("Engine archive is not a supported zip or tar.gz file".to_string())
+    }
+}
+
 fn extract_zip(archive_path: &Path, destination: &Path) -> Result<(), String> {
     let archive_file = File::open(archive_path).map_err(|error| error.to_string())?;
     let mut archive = ZipArchive::new(archive_file).map_err(|error| error.to_string())?;
@@ -905,6 +966,93 @@ fn extract_zip(archive_path: &Path, destination: &Path) -> Result<(), String> {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&output, fs::Permissions::from_mode(mode & 0o777))
                 .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Extracts a gzip-compressed tar archive with the same bounds as the zip path.
+///
+/// llama.cpp's Linux build ships relative symlinks beside its versioned shared
+/// libraries (`libggml.so -> libggml.so.1`), so those are recreated when both the
+/// link and its target stay inside the extraction folder. Absolute links,
+/// links that climb with `..`, hardlinks and device nodes are refused.
+fn extract_tar_gz(archive_path: &Path, destination: &Path) -> Result<(), String> {
+    let archive_file = File::open(archive_path).map_err(|error| error.to_string())?;
+    let decoder = flate2::read::GzDecoder::new(archive_file);
+    let mut archive = tar::Archive::new(decoder);
+    let entries = archive.entries().map_err(|error| error.to_string())?;
+    let mut total_size = 0u64;
+    let mut count = 0usize;
+    for entry in entries {
+        count += 1;
+        if count > MAX_ARCHIVE_FILES {
+            return Err("Engine archive contains too many files".to_string());
+        }
+        let mut entry = entry.map_err(|error| error.to_string())?;
+        let kind = entry.header().entry_type();
+        // POSIX metadata headers carry no payload and are safe to ignore.
+        if matches!(kind.as_byte(), b'x' | b'g' | b'L' | b'K') {
+            continue;
+        }
+        if !kind.is_file() && !kind.is_dir() && !kind.is_symlink() {
+            return Err("Engine archive contains an unsupported entry type".to_string());
+        }
+        let enclosed = entry.path().map_err(|error| error.to_string())?.into_owned();
+        let path_is_safe = |path: &Path| {
+            path.components()
+                .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+        };
+        if !path_is_safe(&enclosed) {
+            return Err("Engine archive contains an unsafe path".to_string());
+        }
+        let output = destination.join(&enclosed);
+        if kind.is_dir() {
+            fs::create_dir_all(&output).map_err(|error| error.to_string())?;
+            continue;
+        }
+        if let Some(parent) = output.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        if kind.is_symlink() {
+            #[cfg(unix)]
+            {
+                let link = entry
+                    .link_name()
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "Engine archive contains an empty symlink".to_string())?;
+                if link.is_absolute() || !path_is_safe(&link) {
+                    return Err("Engine archive contains a symlink outside its folder".to_string());
+                }
+                if fs::symlink_metadata(&output).is_ok() {
+                    return Err("Engine archive contains duplicate entries".to_string());
+                }
+                std::os::unix::fs::symlink(&link, &output).map_err(|error| error.to_string())?;
+                continue;
+            }
+            #[cfg(not(unix))]
+            {
+                return Err("Engine archive contains a symlink not supported on this platform".to_string());
+            }
+        }
+        let size = entry.size();
+        total_size = total_size.saturating_add(size);
+        if total_size > MAX_EXTRACTED_BYTES {
+            return Err("Expanded engine archive exceeds the size limit".to_string());
+        }
+        let mut file = File::create(&output).map_err(|error| error.to_string())?;
+        let mut limited = (&mut entry).take(MAX_EXTRACTED_BYTES + 1);
+        let copied = std::io::copy(&mut limited, &mut file).map_err(|error| error.to_string())?;
+        if copied != size {
+            return Err("Engine archive entry was truncated".to_string());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(mode) = entry.header().mode() {
+                fs::set_permissions(&output, fs::Permissions::from_mode(mode & 0o777))
+                    .map_err(|error| error.to_string())?;
+            }
         }
     }
     Ok(())

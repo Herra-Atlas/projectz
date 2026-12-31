@@ -42,7 +42,9 @@ import type { DownloadJob } from "../features/downloads/types";
 import { TtsVoiceSettingsPage } from "./settings/voice/TtsVoiceSettingsPage";
 import { TextToSpeechPage } from "./settings/voice/TextToSpeechPage";
 import { DownloadPage } from "./settings/downloads/DownloadPage";
-import { pageName } from "./settings/settingsPages";
+import { pageName, isLinuxInDevelopment } from "./settings/settingsPages";
+import { LinuxUnavailablePage } from "./settings/LinuxUnavailablePage";
+import { IS_LINUX } from "../features/platform/isLinux";
 import type { SettingsPage, SpeechStage } from "./settings/settingsPages";
 import { useTaste } from "../features/taste/useTaste";
 import { useMessaging } from "../features/communications/useMessaging";
@@ -321,8 +323,11 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
   // while the dialog is open rather than on the click that selects the page, so the
   // switch is drawn on the first frame rather than after a round trip.
   const apiStore = useApi(open);
-  const endpointStore = useEndpoint(open);
-  const torStore = useTor(open);
+  // The custom endpoint and Tor pages are in development on Linux and show a
+  // placeholder; their hooks are not polled there so the modal opens without
+  // two backend round trips nobody will see.
+  const endpointStore = useEndpoint(open && !IS_LINUX);
+  const torStore = useTor(open && !IS_LINUX);
   /**
    * The row a search result landed on, highlighted for a moment.
    *
@@ -361,7 +366,9 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
    * a list next to the JSX is one nobody can read while editing them. It is built on each
    * render and is cheap: plain objects, memoised nothing, and no read of any kind.
    */
-  const searchEntries: SettingsEntry[] = buildSettingsIndex();
+  const searchEntries: SettingsEntry[] = buildSettingsIndex().filter(
+    (entry) => !IS_LINUX || !isLinuxInDevelopment(entry.view),
+  );
 
   /**
    * Navigates to a search result, then marks the row it names.
@@ -1111,7 +1118,7 @@ export default function SettingsModal({ open, request, onClose, onEndpointsChang
               {/* No `key`: a search result on the page already open must not remount the
                   scope, or the dim it is about to set is thrown away with the old node. */}
               <SettingsSearchScope>
-              {page.view === "api" ? <ApiSettingsPage notify={notify} store={apiStore} /> : page.view === "customEndpoint" ? <CustomEndpointPage notify={notify} onNotifyAction={onNotifyAction} onClearNotification={onClearNotification} store={endpointStore} /> : page.view === "tor" ? <TorSettingsPage notify={notify} store={torStore} /> : page.view === "communicationsTelegram" ? <TelegramSettingsPage notify={notify} store={messagingStore} /> : page.view === "communicationsSettings" ? <CommunicationSettingsPage notify={notify} store={messagingStore} /> : page.view === "communicationsSecurity" ? <CommunicationSecurityPage notify={notify} store={messagingStore} /> : page.view === "taste" ? <TasteSettingsPage notify={notify} store={tasteStore} onTasteRun={onTasteRun} groups={providerModelGroups} localModels={localModels} /> : page.view === "providers" ? <>
+              {IS_LINUX && isLinuxInDevelopment(page.view) ? <LinuxUnavailablePage title={pageName(page)} /> : page.view === "api" ? <ApiSettingsPage notify={notify} store={apiStore} /> : page.view === "customEndpoint" ? <CustomEndpointPage notify={notify} onNotifyAction={onNotifyAction} onClearNotification={onClearNotification} store={endpointStore} /> : page.view === "tor" ? <TorSettingsPage notify={notify} store={torStore} /> : page.view === "communicationsTelegram" ? <TelegramSettingsPage notify={notify} store={messagingStore} /> : page.view === "communicationsSettings" ? <CommunicationSettingsPage notify={notify} store={messagingStore} /> : page.view === "communicationsSecurity" ? <CommunicationSecurityPage notify={notify} store={messagingStore} /> : page.view === "taste" ? <TasteSettingsPage notify={notify} store={tasteStore} onTasteRun={onTasteRun} groups={providerModelGroups} localModels={localModels} /> : page.view === "providers" ? <>
                 <SettingsPageTitle>
                   <h2 className="text-[17px] font-semibold tracking-tight"><FlashHighlight anchor="providers.list" />Providers</h2>
                   <button type="button" {...{ [ANCHOR_ATTRIBUTE]: "providers.add" }} onClick={openAdd} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--panel)] px-3 text-[13px] font-medium text-[var(--text)] transition-colors hover:border-[var(--line-strong)] hover:bg-[var(--raised)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"><FlashHighlight anchor="providers.add" /><Plus size={15} />Add provider</button>

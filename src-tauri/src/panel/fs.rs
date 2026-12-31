@@ -820,6 +820,20 @@ fn delete_many_in(root: &Path, paths: &[String]) -> Result<BatchSummary, String>
 /// skills root when a skill's folder is open. The frontend holds only the
 /// relative path, and joining the workspace there is what made a copied skill
 /// path name a folder under the project that does not exist.
+#[cfg(windows)]
+fn display_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+}
+
+#[cfg(not(windows))]
+fn display_path(path: &Path) -> String {
+    path.display().to_string()
+}
+
 #[tauri::command]
 pub fn panel_absolute_path(relative: String, skill: Option<String>) -> Result<String, String> {
     let root = root_for(skill.as_deref())?;
@@ -828,7 +842,7 @@ pub fn panel_absolute_path(relative: String, skill: Option<String>) -> Result<St
     } else {
         relative.as_str()
     };
-    Ok(resolve_within(&root, requested)?.display().to_string())
+    Ok(display_path(&resolve_within(&root, requested)?))
 }
 
 /// Reveals an entry in the OS file manager, with the file selected.

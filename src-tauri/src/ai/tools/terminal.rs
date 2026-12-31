@@ -42,14 +42,28 @@ const MAX_CAPTURED_BYTES: usize = 2 * 1024 * 1024;
 /// five minutes and a dev server look identical until one of them returns.
 pub const RUN_TERMINAL: ToolSpec = ToolSpec {
     name: "run_terminal",
-    description: "Run a shell command in the workspace and return its combined output and exit code. \
-                  On Windows the shell is Windows PowerShell 5.1; chain commands with `;`, not `&&`. \
-                  Use this for builds, tests, git and other command-line work. Prefer read_file, grep \
-                  and glob over shell commands for reading and finding things, because they are \
-                  faster and their output is already formatted. Commands run one at a time and are \
-                  killed after two minutes. Set `background` for a command that does not finish on \
-                  its own -- a dev server, a watcher -- then read it with `terminal_output` and stop \
-                  it with `terminal_kill`.",
+    // Matches `ai::prompts::chat::shell_note` for the platform: this schema and
+    // the system note reach the same model, and disagreeing about the shell is
+    // how a model ends up reaching for PowerShell syntax on `sh`.
+    description: if cfg!(windows) {
+        "Run a shell command in the workspace and return its combined output and exit code. \
+         On Windows the shell is Windows PowerShell 5.1; chain commands with `;`, not `&&`. \
+         Use this for builds, tests, git and other command-line work. Prefer read_file, grep \
+         and glob over shell commands for reading and finding things, because they are \
+         faster and their output is already formatted. Commands run one at a time and are \
+         killed after two minutes. Set `background` for a command that does not finish on \
+         its own -- a dev server, a watcher -- then read it with `terminal_output` and stop \
+         it with `terminal_kill`."
+    } else {
+        "Run a shell command in the workspace and return its combined output and exit code. \
+         The shell is POSIX `sh`; chain commands with `&&`, and pipes and redirection work as \
+         usual. Use this for builds, tests, git and other command-line work. Prefer read_file, \
+         grep and glob over shell commands for reading and finding things, because they are \
+         faster and their output is already formatted. Commands run one at a time and are \
+         killed after two minutes. Set `background` for a command that does not finish on \
+         its own -- a dev server, a watcher -- then read it with `terminal_output` and stop \
+         it with `terminal_kill`."
+    },
     parameters: r#"{
         "type": "object",
         "properties": {

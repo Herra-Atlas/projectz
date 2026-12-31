@@ -1,12 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "projectz",
-  "version": "0.8.0",
+  "mainBinaryName": "projectz-gui",
+  "version": "0.9.0",
   "identifier": "com.heart.projectz",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run stage:cli -- --debug && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && npm run stage:cli",
     "frontendDist": "../dist"
   },
   "app": {

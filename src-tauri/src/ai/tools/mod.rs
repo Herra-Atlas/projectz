@@ -26,7 +26,7 @@ mod output;
 pub(crate) mod patch;
 mod paths;
 mod policy;
-mod process;
+pub(crate) mod process;
 mod registry;
 mod run;
 mod schedule;

@@ -4,6 +4,7 @@ import { openPath } from "@tauri-apps/plugin-opener";
 import { FolderOpen } from "lucide-react";
 
 import { formatBytes } from "../../features/downloads/format";
+import { IS_LINUX } from "../../features/platform/isLinux";
 import type { Notify } from "../../features/notifications/types";
 import { HoldToDelete } from "../HoldToDelete";
 import { SettingsPageTitle } from "../SettingsSection";
@@ -24,6 +25,31 @@ type SystemInfo = {
   voiceBytes: number;
 };
 
+/** Mirrors `self_update::AppUpdateInfo`. */
+type UpdateInfo = {
+  currentVersion: string;
+  version: string;
+  tag: string;
+  releaseName: string;
+  releaseUrl: string;
+  publishedAt: string | null;
+  notes: string;
+  assetName: string;
+  assetSize: number;
+  platform: string;
+};
+
+function formatReleaseDate(publishedAt: string | null): string | null {
+  if (!publishedAt) return null;
+  const date = new Date(publishedAt);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
 /**
  * What this installation is, what it is using, and everything it can throw away.
  *
@@ -39,6 +65,12 @@ type SystemInfo = {
 export function SystemPage({ notify }: { notify: Notify }) {
   const [info, setInfo] = useState<SystemInfo | null>(null);
   const [working, setWorking] = useState<string | null>(null);
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [updateChecked, setUpdateChecked] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [installError, setInstallError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     void invoke<SystemInfo>("system_info")
@@ -51,6 +83,44 @@ export function SystemPage({ notify }: { notify: Notify }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  const checkUpdate = useCallback(() => {
+    setCheckingUpdate(true);
+    setCheckError(null);
+    setInstallError(null);
+    void invoke<UpdateInfo | null>("system_update_check")
+      .then((next) => {
+        setUpdate(next);
+        setUpdateChecked(true);
+      })
+      .catch((reason: unknown) => {
+        setUpdate(null);
+        setCheckError(String(reason));
+      })
+      .finally(() => setCheckingUpdate(false));
+  }, []);
+
+  useEffect(() => {
+    checkUpdate();
+  }, [checkUpdate]);
+
+  const installUpdate = useCallback(() => {
+    if (!update || installingUpdate) return;
+    setInstallingUpdate(true);
+    setInstallError(null);
+    void invoke("system_update_install", { tag: update.tag })
+      .then(() =>
+        notify("success", `Updating ProjectZ to ${update.version}. It will restart when ready.`),
+      )
+      .catch((reason: unknown) => {
+        const message = String(reason);
+        setInstallError(message);
+        notify("error", `The update could not be installed: ${message}`);
+      })
+      .finally(() => setInstallingUpdate(false));
+  }, [installingUpdate, notify, update]);
+
+  const releaseDate = formatReleaseDate(update?.publishedAt ?? null);
 
   const run = useCallback(
     (id: string, command: string, done: string) => {
@@ -82,7 +152,86 @@ export function SystemPage({ notify }: { notify: Notify }) {
         Version {info?.version ?? "—"}, built {info?.buildDate ?? "—"}.
       </p>
 
-      <MicrophoneSection notify={notify} />
+      <section className="mb-8">
+        <h3 className="mb-1.5 px-1 text-[11px] font-medium text-[var(--quiet)]">Updates</h3>
+        <div className="border-y border-[var(--line)] px-4 py-3">
+          {installingUpdate ? (
+            <p className="text-[12px] text-[var(--muted)]">
+              Downloading and installing ProjectZ {update?.version}…
+            </p>
+          ) : update ? (
+            <>
+              <div className="flex items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <h4 className="text-[13px] text-[var(--text)]">
+                    ProjectZ {update.version} is available
+                  </h4>
+                  <p className="text-[11px] leading-5 text-[var(--quiet)]">
+                    {update.releaseName}
+                    {releaseDate ? ` · ${releaseDate}` : ""}
+                    {` · ${formatBytes(update.assetSize)}`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={checkUpdate}
+                  disabled={checkingUpdate}
+                  className="min-h-8 shrink-0 rounded-md px-2.5 text-[12px] text-[var(--muted)] transition-colors hover:bg-[var(--raised)] hover:text-[var(--text)] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                >
+                  {checkingUpdate ? "Checking…" : "Check again"}
+                </button>
+                <button
+                  type="button"
+                  onClick={installUpdate}
+                  disabled={checkingUpdate}
+                  className="min-h-8 shrink-0 rounded-md bg-[var(--accent)] px-3 text-[12px] font-medium text-[var(--accent-ink)] transition-opacity hover:opacity-90 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                >
+                  Update to {update.version}
+                </button>
+              </div>
+              {installError && (
+                <p className="mt-2 text-[11px] leading-5 text-[var(--danger)]">
+                  {installError}
+                </p>
+              )}
+            </>
+          ) : checkError ? (
+            <div className="flex items-center gap-3">
+              <p className="min-w-0 flex-1 text-[12px] leading-5 text-[var(--danger)]">
+                Could not check for updates: {checkError}
+              </p>
+              <button
+                type="button"
+                onClick={checkUpdate}
+                disabled={checkingUpdate}
+                className="min-h-8 shrink-0 rounded-md px-2.5 text-[12px] text-[var(--muted)] transition-colors hover:bg-[var(--raised)] hover:text-[var(--text)] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              >
+                {checkingUpdate ? "Checking…" : "Try again"}
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-3">
+              <p className="min-w-0 flex-1 text-[12px] text-[var(--muted)]">
+                {updateChecked ? "ProjectZ is up to date." : "Checking for updates…"}
+              </p>
+              {updateChecked && (
+                <button
+                  type="button"
+                  onClick={checkUpdate}
+                  disabled={checkingUpdate}
+                  className="min-h-8 shrink-0 rounded-md px-2.5 text-[12px] text-[var(--muted)] transition-colors hover:bg-[var(--raised)] hover:text-[var(--text)] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                >
+                  {checkingUpdate ? "Checking…" : "Check for updates"}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* The microphone picker belongs to dictation, which is in development on
+          Linux; showing it there would offer a device the recorder cannot open. */}
+      {!IS_LINUX && <MicrophoneSection notify={notify} />}
 
       <section className="mb-8">
         <h3 className="mb-1.5 px-1 text-[11px] font-medium text-[var(--quiet)]">Storage</h3>

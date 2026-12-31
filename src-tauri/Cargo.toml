@@ -1,9 +1,22 @@
 [package]
 name = "projectz"
-version = "0.8.0"
+version = "0.9.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
+# The GUI and the terminal interface are two explicit binaries: `projectz` is
+# the console TUI (so typing `projectz` in a terminal works), `projectz-gui` is
+# the Tauri window. See `src-tauri/src/cli/` and `src-tauri/src/bin/projectz.rs`.
+autobins = false
+default-run = "projectz-gui"
+
+[[bin]]
+name = "projectz-gui"
+path = "src/main.rs"
+
+[[bin]]
+name = "projectz"
+path = "src/bin/projectz.rs"
 
 [features]
 # Off by default. Turning it on links `ash` and, at runtime, requires the system
@@ -42,23 +55,27 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Terminal interface: one full-screen ratatui app over crossterm. The pair is
+# deliberately the only new UI dependency; markdown is rendered by our own small
+# parser in `cli/markdown.rs`.
+ratatui = "0.29"
+crossterm = "0.28"
+# Version comparison for app updates; already in the tree through Tauri.
+semver = "1"
 # `multipart` is the audio.cpp transcription upload: the microphone's WAV goes
 # to `POST /v1/audio/transcriptions` like every OpenAI-shaped client's.
 # `socks` is the Tor route: a SOCKS5 proxy carries the request and resolves the
 # destination host inside Tor, so the app never leaks a destination DNS lookup.
-reqwest = { version = "0.12", features = ["json", "stream", "multipart", "socks"] }
-# Tor's expert bundle is a `.tar.gz`; `flate2` is the gzip half that the `tar`
-# crate below does not carry.
+# reqwest is declared per target below: the HTTP feature set is the same, but
+# Windows keeps the platform native-tls stack while Linux uses rustls + webpki
+# roots so the build needs no system OpenSSL headers. Tor's expert bundle is a
+# `.tar.gz`; `flate2` is the gzip half that the `tar` crate below does not carry.
 flate2 = "1"
 futures-util = "0.3"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 dirs = "6"
-# The microphone, and the only native audio dependency. WASAPI on Windows through
-# a library that also covers the other two platforms, rather than a hand-written
-# capture path per OS.
-cpal = "0.15"
 # Telegram voice messages arrive as Ogg Opus. Decoding in-process keeps voice
 # transcription independent of ffmpeg being installed and avoids shelling out
 # with the bot token's downloaded bytes.
@@ -75,9 +92,6 @@ sha2 = "0.10"
 # is an optional install the user may never add: linking it would make every
 # build require it. `bzip2` and `tar` unpack its release archive.
 libloading = "0.8"
-# ONNX Runtime for openWakeWord: loaded at runtime, so nothing is linked at
-# build time and the DLL stays an installed engine rather than a build dep.
-ort = { version = "2.0.0-rc.15", features = ["load-dynamic"] }
 bzip2 = "0.4"
 tar = "0.4"
 # Already in the tree as a transitive dependency of tauri; promoted to direct so
@@ -137,6 +151,16 @@ ash = { version = "0.38", optional = true }
 rcgen = "0.13"
 
 [target.'cfg(windows)'.dependencies]
+# The microphone and the OpenWakeWord ONNX runtime are Windows-only for now:
+# the Linux port blocks the Voice settings pages, and keeping these two out of
+# the Linux dependency graph is what avoids ALSA headers and ONNX's build-time
+# download/TLS dependencies. See `src/audio/stt/capture.rs` and
+# `src/audio/wake/mod.rs` for the non-Windows stubs.
+cpal = "0.15"
+ort = { version = "2.0.0-rc.15", features = ["load-dynamic"] }
+# Provider, web search and API HTTPS clients. Same feature set as the Linux
+# entry below, keeping native-tls so Windows uses its platform certificate stack.
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy", "json", "stream", "multipart", "socks"] }
 # The user's and machine's PATH live in the registry, and a child process only
 # inherits the app's copy from launch time. Read at spawn time so a tool installed
 # after the app started is usable without a restart; see `src/child/path.rs`.
@@ -158,6 +182,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_System_Com",
 ] }
+
+[target.'cfg(not(windows))'.dependencies]
+# Same HTTP stack and features as the Windows entry, with rustls + webpki roots
+# so a Linux build needs no system OpenSSL headers.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "charset", "http2", "system-proxy", "json", "stream", "multipart", "socks"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

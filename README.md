@@ -10,7 +10,7 @@ A desktop AI workspace. Chat with any OpenAI-compatible API or a local GGUF mode
 then let the agent read, edit and run things inside a folder you choose.
 
 [![Release](https://img.shields.io/github/v/release/Herra-Atlas/projectz?style=flat-square&label=release)](https://github.com/Herra-Atlas/projectz/releases)
-![Platform](https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D4?style=flat-square)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)
 ![Rust](https://img.shields.io/badge/Rust-native-000000?style=flat-square&logo=rust)
@@ -55,6 +55,8 @@ then let the agent read, edit and run things inside a folder you choose.
 
 ## Build from source
 
+### Windows
+
 Requirements: Windows 10/11 with WebView2, Node 20+, and a stable Rust toolchain.
 
 ```bash
@@ -62,6 +64,42 @@ npm install
 npm run tauri dev     # development
 npm run tauri build   # installer
 ```
+
+### Linux
+
+Requirements: Ubuntu 24.04 (or a derivative with WebKitGTK 4.1), Node 20+, and a stable Rust toolchain.
+
+```bash
+sudo apt update
+sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file pkg-config \
+  libxdo-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev
+npm install
+npm run tauri dev                      # development
+npm run tauri build -- --bundles deb   # .deb installer
+```
+
+On Linux the core workspace works: cloud/OpenAI-compatible API providers, chat, agent tools,
+files, terminal, sub-agents, jobs, skills, MCP and local llama.cpp engines. Strata, Voice, Tor,
+the custom endpoint, downloads and the panel browser are in development for Linux and show a
+placeholder in the app; Windows builds keep all of those features. See
+[LINUX_BUILD.md](./LINUX_BUILD.md) for the Linux port details and how to build and verify a
+Linux binary from Windows with Kiri.
+
+### Terminal interface
+
+The Windows installer ships the GUI window (`projectz-gui.exe`, launched by the Start Menu
+shortcut) and the console TUI (`projectz-cli.exe`, invoked through the tiny `projectz.cmd`
+launcher). It adds the install folder to your user `PATH`, so a new terminal can start the
+terminal interface by typing:
+
+```bash
+projectz
+```
+
+The TUI reuses the same provider database, agent loop, tools, sub-agents, approvals, compaction
+settings and workspace as the desktop app. It supports chat/agent modes, access levels,
+`/model`, `/effort`, `/context`, `/compact`, `/workspace <path>`, `/provider` and `/help`.
+Agent mode refuses to run until a workspace is set.
 
 ## Under the hood
 
@@ -74,6 +112,6 @@ npm run tauri build   # installer
 
 <div align="center">
 
-<sub>Version 0.8.0 · Windows</sub>
+<sub>Version 0.9.0 · Windows · Linux</sub>
 
 </div>

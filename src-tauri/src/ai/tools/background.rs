@@ -395,6 +395,16 @@ mod tests {
         std::env::temp_dir()
     }
 
+    /// A command that keeps running on every supported platform, so a test can
+    /// stop it while it is still alive instead of racing a fast exit.
+    fn long_running_command() -> &'static str {
+        if cfg!(windows) {
+            "ping 127.0.0.1 -n 30"
+        } else {
+            "sleep 30"
+        }
+    }
+
     /// An id can be used to read output and then to stop the command.
     #[test]
     fn a_started_command_can_be_read_and_stopped() {
@@ -403,9 +413,8 @@ mod tests {
             .build()
             .expect("runtime");
         runtime.block_on(async {
-            // `ping` runs indefinitely on Windows and Unix alike, so it is a
-            // command that will still be alive when we stop it.
-            let id = spawn("ping 127.0.0.1 -n 30", &root()).expect("spawn");
+            // The helper is a command that will still be alive when we stop it.
+            let id = spawn(long_running_command(), &root()).expect("spawn");
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             let output = read_output(&id, None).expect("read");
             assert!(
@@ -433,7 +442,7 @@ mod tests {
             .build()
             .expect("runtime");
         runtime.block_on(async {
-            let id = spawn("ping 127.0.0.1 -n 30", &root()).expect("spawn");
+            let id = spawn(long_running_command(), &root()).expect("spawn");
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             // Drain what is there, then confirm the tail still finds it.
             let _ = read_output(&id, None).expect("read");
@@ -455,7 +464,7 @@ mod tests {
             .build()
             .expect("runtime");
         runtime.block_on(async {
-            let id = spawn("ping 127.0.0.1 -n 30", &root()).expect("spawn");
+            let id = spawn(long_running_command(), &root()).expect("spawn");
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             let report = status(&id).expect("status");
             assert!(report.contains("is running"), "{report}");

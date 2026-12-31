@@ -257,6 +257,11 @@ export function useSubAgents(enabled: boolean, parentSessionId: string | null) {
       );
       if (!run) return;
       foldEvent(run, payload);
+      // `foldEvent` mutates the activity list in place. Give it a fresh array
+      // identity too, or ActivityPanel's memos see the same steps array and keep
+      // rendering the rows from before the new tool call, so a live run appears
+      // frozen while tools are still being added.
+      run.activity = [...run.activity];
       // A fresh array identity, so the panel re-renders from the mutated run.
       setLive((current) => [...current]);
       // A follow-up is an ordinary chat run, so it ends with `completed`,

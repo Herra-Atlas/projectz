@@ -46,9 +46,16 @@ pub async fn panel_terminal_run(command: String, workspace: String) -> Result<St
     // The panel reads the output, so the shell needs no console of its own, and
     // a packaged build has none to give it.
     crate::child::hide_console_async(&mut command);
+    // On Unix the shell leads its own process group so a timeout can stop the
+    // children it started, not only the shell itself.
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command
         .spawn()
         .map_err(|error| format!("Could not start the shell: {error}"))?;
+    // Taken before `child` moves into the collector: the pid is what lets a
+    // timeout reach the command's whole process tree.
+    let pid = child.id();
 
     let stdout = child.stdout.take().ok_or("Could not capture stdout")?;
     let stderr = child.stderr.take().ok_or("Could not capture stderr")?;
@@ -73,9 +80,18 @@ pub async fn panel_terminal_run(command: String, workspace: String) -> Result<St
             .map_err(|error| format!("Could not wait for command: {error}"))?;
         Ok::<_, String>((output, status))
     };
-    let (output, status) = tokio::time::timeout(Duration::from_secs(120), collect)
-        .await
-        .map_err(|_| "Command timed out after 120 seconds".to_string())??;
+    let (output, status) = match tokio::time::timeout(Duration::from_secs(120), collect).await {
+        Ok(result) => result?,
+        Err(_) => {
+            if let Some(pid) = pid {
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::ai::tools::process::kill_tree(pid)
+                })
+                .await;
+            }
+            return Err("Command timed out after 120 seconds".into());
+        }
+    };
     let truncated = output.len() >= MAX_OUTPUT_BYTES;
     let output = String::from_utf8_lossy(&output);
     let suffix = if truncated {

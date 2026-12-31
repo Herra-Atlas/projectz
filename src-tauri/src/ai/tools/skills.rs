@@ -653,11 +653,12 @@ async fn run(arguments: Value, context: ToolContext) -> Result<String, String> {
 /// of `scripts/` would make every relative path in the instructions wrong. The
 /// script is passed by its absolute path so it runs from either place.
 ///
-/// Interpreter by extension rather than sniffing the shebang: this is a Windows
-/// app, a shebang means nothing to PowerShell, and a file with no known extension
-/// cannot be run at all. `SKILL_DIR` and `PROJECTZ_WORKSPACE` are exported so a
-/// script can find its own assets and write results back to the user's project
-/// without being told either path in its arguments.
+/// Interpreter by extension rather than sniffing the shebang: a Windows script
+/// needs PowerShell or cmd rather than a shebang, and the interpreter name
+/// itself differs by platform (`python` vs `python3`, `powershell.exe` vs
+/// `pwsh`). `SKILL_DIR` and `PROJECTZ_WORKSPACE` are exported so a script can
+/// find its own assets and write results back to the user's project without
+/// being told either path in its arguments.
 async fn execute_script(
     script: &Path,
     skill_dir: &Path,
@@ -672,22 +673,20 @@ async fn execute_script(
 
     let (mut command, interpreter) = match extension.as_str() {
         "ps1" => {
-            let mut command = tokio::process::Command::new("powershell.exe");
-            command.args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-            ]);
-            command.arg(script);
-            (command, "powershell.exe")
+            let executable = if cfg!(windows) { "powershell.exe" } else { "pwsh" };
+            let mut command = tokio::process::Command::new(executable);
+            command.args(["-NoLogo", "-NoProfile", "-NonInteractive"]);
+            if cfg!(windows) {
+                command.args(["-ExecutionPolicy", "Bypass"]);
+            }
+            command.arg("-File").arg(script);
+            (command, executable)
         }
         "py" => {
-            let mut command = tokio::process::Command::new("python");
+            let executable = if cfg!(windows) { "python" } else { "python3" };
+            let mut command = tokio::process::Command::new(executable);
             command.arg(script);
-            (command, "python")
+            (command, executable)
         }
         "js" | "mjs" | "cjs" => {
             let mut command = tokio::process::Command::new("node");
@@ -700,6 +699,11 @@ async fn execute_script(
             (command, "bash")
         }
         "cmd" | "bat" => {
+            if !cfg!(windows) {
+                return Err(
+                    "Windows batch scripts (.cmd/.bat) are not available on Linux yet.".into(),
+                );
+            }
             let mut command = tokio::process::Command::new("cmd");
             command.arg("/c").arg(script);
             (command, "cmd")
@@ -714,7 +718,12 @@ async fn execute_script(
             command.arg(script);
             (command, "perl")
         }
-        "exe" => (tokio::process::Command::new(script), "the file itself"),
+        "exe" => {
+            if !cfg!(windows) {
+                return Err("Windows executables (.exe) cannot be run on Linux.".into());
+            }
+            (tokio::process::Command::new(script), "the file itself")
+        }
         other => {
             return Err(format!(
                 "`.{other}` is not a script this app knows how to run. Use .ps1, .py, .js, .sh, \
